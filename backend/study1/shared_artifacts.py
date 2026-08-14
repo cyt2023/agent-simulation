@@ -71,7 +71,7 @@ def validate_shared_content(
         )
     if artifact_kind is SharedArtifactKind.TEAM_FINAL:
         return _validate_team_final(session, content)
-    return _validate_followup(content)
+    return _validate_followup(content, formative=session.get("task_definition_id") == "resync-weekend-trip")
 
 
 def content_checksum(content: Mapping[str, Any]) -> str:
@@ -117,7 +117,7 @@ def _validate_team_final(
         raise SharedArtifactValidationError(
             "INVALID_RATINGS", "ratings must be an object"
         )
-    return {
+    normalized = {
         "candidate_id": candidate_id,
         "rationale": rationale,
         "confidence": confidence,
@@ -126,9 +126,38 @@ def _validate_team_final(
             str(content.get("decision_status") or "").strip() or None
         ),
     }
+    if session.get("task_definition_id") == "resync-weekend-trip":
+        normalized.update({
+            "confirmed_items": _string_list(content.get("confirmed_items")),
+            "tentative_items": _string_list(content.get("tentative_items")),
+            "unresolved_items": _string_list(content.get("unresolved_items")),
+            "responsibility_notes": str(content.get("responsibility_notes") or "").strip(),
+        })
+    return normalized
 
 
-def _validate_followup(content: Mapping[str, Any]) -> dict[str, Any]:
+def _validate_followup(content: Mapping[str, Any], *, formative: bool = False) -> dict[str, Any]:
+    if formative:
+        required_text = ("destination", "transport", "lodging", "team_meal")
+        cleaned = {field: str(content.get(field) or "").strip() for field in required_text}
+        activities = _string_list(content.get("activities"))
+        if any(not value for value in cleaned.values()) or len(activities) < 2:
+            raise SharedArtifactValidationError(
+                "INVALID_TRAVEL_ITINERARY",
+                "Travel itinerary requires destination, transport, lodging, meal, and at least two activities",
+            )
+        return {
+            **cleaned,
+            "activities": activities,
+            "total_budget": str(content.get("total_budget") or "").strip(),
+            "per_person_budget": str(content.get("per_person_budget") or "").strip(),
+            "confirmed_items": _string_list(content.get("confirmed_items")),
+            "tentative_items": _string_list(content.get("tentative_items")),
+            "unresolved_items": _string_list(content.get("unresolved_items")),
+            "confirmation_owners": dict(content.get("confirmation_owners") or {}),
+            "responsibility_assignments": dict(content.get("responsibility_assignments") or {}),
+            "change_authority": str(content.get("change_authority") or "").strip(),
+        }
     allocations = content.get("resource_allocation")
     actions = content.get("ranked_actions")
     plan = str(content.get("implementation_plan") or "").strip()
@@ -150,3 +179,9 @@ def _validate_followup(content: Mapping[str, Any]) -> dict[str, Any]:
         "ranked_actions": [str(item).strip() for item in actions],
         "implementation_plan": plan,
     }
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]

@@ -97,6 +97,10 @@ const formattedTime = computed(() => {
   const seconds = displayedSeconds.value % 60
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 })
+const shortSessionId = computed(() => {
+  const value = String(props.sessionId || '')
+  return value.length > 12 ? `${value.slice(0, 8)}…` : value
+})
 function phaseState(stageIndex) {
   if (stageIndex < currentStageIndex.value) return 'completed'
   if (stageIndex === currentStageIndex.value) return 'current'
@@ -117,7 +121,7 @@ onUnmounted(() => window.clearInterval(timer))
 <template>
   <header class="phase-header">
     <div class="phase-copy">
-      <span class="eyebrow">Study 1 / {{ sessionId ? `Session ${sessionId}` : stagePosition }}</span>
+      <span class="eyebrow">Study 1 · {{ sessionId ? `Session ${shortSessionId}` : stagePosition }}</span>
       <h1>{{ labels[phase] || phase }}</h1>
       <p>{{ descriptions[phase] || 'Follow the researcher instructions for this stage.' }}</p>
     </div>
@@ -145,10 +149,10 @@ onUnmounted(() => window.clearInterval(timer))
 </template>
 
 <style scoped>
-.phase-header { min-height:92px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.8rem 1.25rem; align-items:center; padding:.9rem 1.15rem .75rem; border:1px solid #d7dfe4; border-radius:7px; background:#fff; }
+.phase-header { min-height:92px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.8rem 1.25rem; align-items:center; padding:1rem 1.25rem .85rem; border:1px solid #d8e0e7; border-radius:12px; background:#fff; box-shadow:0 8px 24px rgba(34,58,78,.05); }
 .phase-copy { min-width:0; }
 .eyebrow { color:#526172; font-size:.74rem; font-weight:800; letter-spacing:0; text-transform:uppercase; }
-h1 { margin:.2rem 0 0; font-size:1.45rem; color:#162534; letter-spacing:0; }
+h1 { margin:.2rem 0 0; font-size:1.55rem; color:#162b40; letter-spacing:-.015em; }
 .phase-header p { max-width:650px; margin:.35rem 0 0; color:#62717e; font-size:.84rem; line-height:1.45; }
 .phase-state { display:flex; align-items:flex-end; justify-content:center; gap:.4rem; flex-wrap:wrap; }
 .status,.ready,.timer { min-height:30px; display:inline-flex; align-items:center; gap:.3rem; border-radius:5px; padding:.3rem .55rem; font-size:.76rem; background:#edf1f5; white-space:nowrap; }

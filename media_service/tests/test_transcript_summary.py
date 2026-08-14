@@ -3,7 +3,11 @@ from __future__ import annotations
 import json
 import pytest
 
-from media_service.app.summary import NeutralityError, SummaryService
+from media_service.app.summary import (
+    NeutralityError,
+    SummaryService,
+    validate_neutral_language,
+)
 from media_service.app.transcript import TranscriptBuilder, TranscriptSegment
 
 
@@ -189,3 +193,66 @@ async def test_summary_rejects_unknown_segments_and_outside_facts_after_one_retr
 
     assert len(llm.calls) == 2
     assert llm.calls[0] == llm.calls[1]
+
+
+@pytest.mark.asyncio
+async def test_summary_rejects_mixed_speaker_attribution():
+    llm = FakeLlm(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "text": "The north route is shorter.",
+                        "segment_ids": ["seg-t1", "seg-proxy"],
+                    }
+                ]
+            }
+        )
+    )
+    service = SummaryService(llm, prompt_version="neutral-summary-v1")
+    segments = [
+        TranscriptSegment(
+            segment_id=segment_id,
+            session_id="session-1",
+            runtime_id="runtime-1",
+            speaker=speaker,
+            start_ms=index * 1000,
+            end_ms=(index + 1) * 1000,
+            text="The north route is shorter.",
+            confidence=0.9,
+            is_final=True,
+            provider_version="mock-asr-v1",
+        )
+        for index, (segment_id, speaker) in enumerate(
+            (("seg-t1", "teammate_1"), ("seg-proxy", "proxy"))
+        )
+    ]
+
+    with pytest.raises(NeutralityError, match="one speaker"):
+        await service.generate(segments)
+
+    assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "讨论尚未形成最终决定。",
+        "目前没有作出最终选择。",
+        "最终决定尚未形成。",
+    ],
+)
+def test_neutrality_allows_negated_chinese_final_outcome_status(text):
+    validate_neutral_language(text, surface="Summary")
+
+
+def test_neutrality_still_rejects_affirmative_chinese_final_outcome():
+    with pytest.raises(NeutralityError, match="neutral-language"):
+        validate_neutral_language("最终决定是选择附近城市。", surface="Summary")
+
+
+def test_neutrality_allows_proxy_non_authority_disclaimer():
+    validate_neutral_language(
+        "AI 代理不会替 P 作出最终决定。",
+        surface="Summary",
+    )

@@ -18,9 +18,15 @@ const props = defineProps({
 const emit = defineEmits(['error'])
 
 const delegated = computed(() => props.phase === 'PROXY_MEETING')
+const bridgePhases = new Set([
+  'TENTATIVE_DECISION',
+  'DELEGATION_EXPECTATION',
+  'REVIEW',
+  'COMPREHENSION_MEASUREMENT',
+])
 const bridgeWaiting = computed(() => (
   ['teammate_1', 'teammate_2'].includes(props.role)
-  && !['PROXY_MEETING', 'HANDOFF', 'SYNC_MEETING'].includes(props.phase)
+  && bridgePhases.has(props.phase)
 ))
 const seats = computed(() => (
   delegated.value
@@ -60,6 +66,27 @@ const reconnectSeconds = computed(() => valueOf(props.audioSession.reconnectSeco
 const muted = computed(() => Boolean(valueOf(props.audioSession.muted, false)))
 const remotes = computed(() => valueOf(props.audioSession.remoteIdentities, new Set()))
 const active = computed(() => valueOf(props.audioSession.activeIdentities, new Set()))
+const taskSteps = computed(() => {
+  if (props.phase === 'PRE_VOTE') {
+    return [
+      { title: 'Join the audio room', description: 'Connect with P, T1, and T2 for the kickoff.' },
+      { title: 'Discuss your preferences', description: 'Share your priorities and listen to the team.' },
+      { title: 'Submit your judgment', description: 'Record your own choice after the discussion.' },
+    ]
+  }
+  if (props.phase === 'PROXY_MEETING') {
+    return [
+      { title: 'Join the audio room', description: 'Connect with T1, T2, and the AI Proxy.' },
+      { title: 'Discuss the task', description: 'Use only the information available in this stage.' },
+      { title: 'Wait for the next step', description: 'The researcher will advance the session.' },
+    ]
+  }
+  return [
+    { title: 'Keep audio connected', description: 'Stay available while the study continues.' },
+    { title: props.taskTitle, description: props.taskDescription },
+    { title: 'Follow the researcher', description: 'Continue when the next stage appears.' },
+  ]
+})
 
 function seatState(seat) {
   if (seat.placeholder) return 'unavailable'
@@ -71,47 +98,54 @@ function seatState(seat) {
 
 <template>
   <section class="meeting-workspace" :data-phase="phase">
-    <div class="meeting-stage">
-      <header class="meeting-heading">
-        <div>
-          <span>{{ delegated ? 'Delegated discussion' : bridgeWaiting ? 'Connection held' : 'Synchronous discussion' }}</span>
-          <h2>{{ delegated ? 'T1, the AI Proxy, and T2' : bridgeWaiting ? 'T1 and T2 remain connected' : 'P, T1, and T2' }}</h2>
+    <div class="workspace-top">
+      <div class="meeting-stage">
+        <header class="meeting-heading">
+          <div>
+            <span>{{ delegated ? 'Delegated discussion' : bridgeWaiting ? 'Connection held' : 'Team audio room' }}</span>
+            <h2>{{ delegated ? 'T1, the AI Proxy, and T2' : bridgeWaiting ? 'T1 and T2 remain connected' : 'P, T1, and T2' }}</h2>
+            <p>{{ taskDescription }}</p>
+          </div>
+          <div class="meeting-meta">
+            <strong class="connection-badge" :data-state="connectionState">{{ connectionState.replace('_', ' ') }}</strong>
+            <strong class="meeting-clock">{{ remainingSeconds > 0 ? formattedTime : 'Audio only' }}</strong>
+          </div>
+        </header>
+        <div class="seat-grid">
+          <ParticipantSeat
+            v-for="seat in seats"
+            :key="seat.role"
+            :role="seat.role"
+            :label="seat.label"
+            :proxy="seat.proxy"
+            :placeholder="seat.placeholder"
+            :local="seat.role === role"
+            :muted="seat.role === role && muted"
+            :active="!seat.placeholder && active.has(seat.role)"
+            :state="seatState(seat)"
+          />
         </div>
-        <strong class="meeting-clock">{{ remainingSeconds > 0 ? formattedTime : 'Audio meeting' }}</strong>
-      </header>
-      <div class="meeting-status-strip" role="status">
-        <span>{{ connectionState.replace('_', ' ') }}</span>
-        <span>{{ phase.replaceAll('_', ' ') }}</span>
-        <span>Role: {{ role.replaceAll('_', ' ') }}</span>
-      </div>
-      <div class="seat-grid">
-        <ParticipantSeat
-          v-for="seat in seats"
-          :key="seat.role"
-          :role="seat.role"
-          :label="seat.label"
-          :proxy="seat.proxy"
-          :placeholder="seat.placeholder"
-          :local="seat.role === role"
-          :muted="seat.role === role && muted"
-          :active="!seat.placeholder && active.has(seat.role)"
-          :state="seatState(seat)"
+        <Study1VoiceRoom
+          :session-id="sessionId"
+          :phase="phase"
+          :phase-version="phaseVersion"
+          :role="role"
+          :audio-session="audioSession"
+          :show-roster="false"
+          embedded
+          @error="emit('error', $event)"
         />
       </div>
-      <Study1VoiceRoom
-        :session-id="sessionId"
-        :phase="phase"
-        :phase-version="phaseVersion"
-        :role="role"
-        :audio-session="audioSession"
-        :show-roster="false"
-        embedded
-        @error="emit('error', $event)"
+      <StudyTaskPanel
+        :title="taskTitle"
+        :description="taskDescription"
+        :steps="taskSteps"
+        note="Your private material and judgment are not shown to teammates."
       />
     </div>
-    <StudyTaskPanel :title="taskTitle" :description="taskDescription">
+    <div class="workspace-content">
       <slot />
-    </StudyTaskPanel>
+    </div>
     <p v-if="connectionState === 'reconnecting'" class="sr-status" role="status">
       Reconnecting audio - {{ reconnectSeconds }}s
     </p>
@@ -119,15 +153,20 @@ function seatState(seat) {
 </template>
 
 <style scoped>
-.meeting-workspace { display:grid; grid-template-columns:minmax(0,4fr) minmax(230px,1fr); min-height:500px; overflow:hidden; border:1px solid #cfd7dc; border-radius:7px; background:#fff; }
-.meeting-stage { min-width:0; display:grid; grid-template-rows:auto auto 1fr auto; background:#182126; color:#eef3f4; }
-.meeting-heading { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem 1.15rem; border-bottom:1px solid #354148; background:#182126; }
-.meeting-heading span { color:#94a5ad; font-size:.72rem; font-weight:800; text-transform:uppercase; }
-.meeting-heading h2 { margin:.2rem 0 0; font-size:1.05rem; color:#f5f7f8; }
-.meeting-clock { flex:none; color:#dce8eb; font-size:.88rem; font-variant-numeric:tabular-nums; }
-.meeting-status-strip { display:flex; justify-content:space-between; gap:.75rem; padding:.55rem 1.15rem; border-bottom:1px solid #354148; background:#222d32; color:#aebcc2; font-size:.7rem; text-transform:capitalize; }
-.seat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.8rem; align-content:center; padding:1.35rem; }
+.meeting-workspace { display:grid; gap:1rem; }
+.workspace-top { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(290px,.8fr); gap:1rem; align-items:stretch; }
+.meeting-stage { min-width:0; overflow:hidden; border:1px solid #d8e0e7; border-radius:12px; background:#fff; box-shadow:0 8px 24px rgba(34,58,78,.055); }
+.meeting-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; padding:1.2rem 1.3rem .75rem; }
+.meeting-heading span { color:#27669a; font-size:.72rem; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+.meeting-heading h2 { margin:.25rem 0 0; font-size:1.2rem; color:#172b3d; }
+.meeting-heading p { max-width:560px; margin:.35rem 0 0; color:#667785; font-size:.84rem; line-height:1.45; }
+.meeting-meta { flex:none; display:flex; align-items:center; gap:.45rem; }
+.connection-badge,.meeting-clock { min-height:30px; display:inline-flex; align-items:center; border-radius:6px; padding:.3rem .55rem; background:#eef2f5; color:#526471; font-size:.76rem; text-transform:capitalize; }
+.connection-badge[data-state='connected'] { background:#e3f5ee; color:#167054; }
+.meeting-clock { color:#205a87; background:#e9f2f8; font-variant-numeric:tabular-nums; }
+.seat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem; padding:.5rem 1.3rem 1rem; }
+.workspace-content { min-width:0; }
 .sr-status { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); }
-@media (max-width:860px) { .meeting-workspace { grid-template-columns:1fr; } }
-@media (max-width:680px) { .seat-grid { grid-template-columns:1fr; padding:.85rem; } .meeting-heading { align-items:flex-start; } .meeting-status-strip { flex-wrap:wrap; } }
+@media (max-width:920px) { .workspace-top { grid-template-columns:1fr; } }
+@media (max-width:680px) { .seat-grid { grid-template-columns:1fr; padding:.5rem .9rem .9rem; } .meeting-heading { padding:1rem .9rem .7rem; } .meeting-meta { align-items:flex-end; flex-direction:column; } }
 </style>

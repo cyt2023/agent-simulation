@@ -7,6 +7,7 @@ const STUDY1_EVENTS = [
   'study1_participant_status_updated',
   'study1_artifact_ready',
   'study1_incident_created',
+  'study1_intervention_created',
   'study1_session_terminated',
 ]
 

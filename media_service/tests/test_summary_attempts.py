@@ -28,6 +28,28 @@ class FlakySummaryLlm:
         )
 
 
+class BadCitationThenValidLlm:
+    version = "fake-llm-v1"
+
+    def __init__(self):
+        self.calls = 0
+
+    async def complete(self, *, system_prompt, input_text):
+        self.calls += 1
+        transcript = json.loads(input_text)
+        segment_id = "1000" if self.calls == 1 else transcript[0]["segment_id"]
+        return json.dumps(
+            {
+                "items": [
+                    {
+                        "text": "The north route has lower cost.",
+                        "segment_ids": [segment_id],
+                    }
+                ]
+            }
+        )
+
+
 def segments():
     return [
         TranscriptSegment(
@@ -68,6 +90,24 @@ async def test_failed_first_summary_attempt_can_retry_same_config(repository):
     assert retried.parent_attempt_id == failed.attempt_id
     assert retried.config_checksum == failed.config_checksum
     assert len(repository.list_session_summary_attempts("session-1")) == 2
+
+
+@pytest.mark.asyncio
+async def test_summary_attempt_retries_invented_segment_id(repository):
+    from media_service.app.summary_attempts import SummaryAttemptService
+
+    llm = BadCitationThenValidLlm()
+    service = SummaryAttemptService(
+        repository,
+        llm,
+        prompt_version="neutral-summary-v1",
+    )
+
+    attempt = await service.generate("session-1", segments())
+
+    assert attempt.status == "succeeded"
+    assert llm.calls == 2
+    assert "seg-1" in attempt.output_text
 
 
 @pytest.mark.asyncio

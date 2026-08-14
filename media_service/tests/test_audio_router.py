@@ -94,6 +94,62 @@ async def test_router_clears_proxy_audio_when_human_barge_in_starts(repository, 
 
 
 @pytest.mark.asyncio
+async def test_router_ignores_brief_noise_before_barge_in(repository, tmp_path):
+    interrupts = []
+
+    class InterruptiblePipeline(StubPipeline):
+        def interrupt(self, session_id, speaker):
+            interrupts.append((session_id, speaker))
+            return True
+
+    router = AudioPipelineRouter(InterruptiblePipeline(repository), tmp_path)
+    await router.start_session(
+        "session-1", "runtime-1", {}, proxy_enabled=True, artifact_version="1"
+    )
+
+    short_loud_frame = SimpleNamespace(data=b"\xff\x7f" * 4800, sample_rate=48000)
+    await router.handle_frame("session-1", "teammate_1", short_loud_frame)
+
+    assert interrupts == []
+
+
+@pytest.mark.asyncio
+async def test_formal_router_keeps_a_mandarin_pause_in_one_utterance(repository, tmp_path):
+    utterances = []
+
+    class CapturingPipeline(StubPipeline):
+        async def process_utterance(self, session_id, speaker, pcm, **kwargs):
+            utterances.append((session_id, speaker, pcm, kwargs))
+
+    router = AudioPipelineRouter(
+        CapturingPipeline(repository),
+        tmp_path,
+        vad_threshold=200,
+        vad_min_speech_ms=450,
+        vad_end_silence_ms=1200,
+    )
+    await router.start_session(
+        "session-1", "runtime-1", {}, proxy_enabled=True, artifact_version="1"
+    )
+
+    def frame(amplitude, milliseconds):
+        return SimpleNamespace(
+            data=int(amplitude).to_bytes(2, "little", signed=True) * milliseconds,
+            sample_rate=1000,
+        )
+
+    await router.handle_frame("session-1", "teammate_1", frame(1000, 500))
+    await router.handle_frame("session-1", "teammate_1", frame(0, 600))
+    assert utterances == []
+    await router.handle_frame("session-1", "teammate_1", frame(1000, 300))
+    await router.handle_frame("session-1", "teammate_1", frame(0, 1200))
+    await asyncio.sleep(0)
+
+    assert len(utterances) == 1
+    assert utterances[0][3]["end_ms"] == 2600
+
+
+@pytest.mark.asyncio
 async def test_router_records_human_and_proxy_tracks_and_emits_manifests(
     repository, tmp_path
 ):

@@ -76,6 +76,31 @@ async def test_stale_callback_is_audited_and_not_retried(repository):
     assert "stale" in stored.last_error.lower()
 
 
+@pytest.mark.asyncio
+async def test_invalid_callback_is_audited_and_not_retried(repository):
+    message = repository.enqueue_event("session-1", 5, "MEDIA_BARGE_IN", {})
+
+    def invalid(request):
+        return httpx.Response(
+            400,
+            json={"error": "INVALID_MEDIA_EVENT"},
+            request=request,
+        )
+
+    client = CallbackClient(
+        repository,
+        "http://workflow",
+        "internal-secret",
+        transport=httpx.MockTransport(invalid),
+    )
+
+    assert await client.deliver(message) is False
+    assert repository.pending_outbox() == []
+    stored = repository.list_session_outbox("session-1")[0]
+    assert stored.attempt_count == 1
+    assert "http 400" in stored.last_error.lower()
+
+
 def test_export_is_scoped_to_requested_session(repository):
     repository.enqueue_event("session-1", 5, "MEDIA_READY", {"room": "one"})
     repository.enqueue_event("session-2", 5, "MEDIA_READY", {"room": "two"})

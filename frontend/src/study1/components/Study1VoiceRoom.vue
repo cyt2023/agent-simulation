@@ -194,6 +194,7 @@ onUnmounted(() => {
       :connection-state="connectionState"
       :reconnect-seconds="reconnectSeconds"
       :muted="muted"
+      :microphone-locked="phase === 'HANDOFF'"
       :can-join="canJoin"
       :busy="connectionState === 'connecting'"
       :output-devices="outputDevices"
@@ -214,7 +215,7 @@ onUnmounted(() => {
 
 <style scoped>
 .voice-room { display:grid; background:#fff; }
-.voice-room.embedded { background:#182126; color:#eef3f4; }
+.voice-room.embedded { background:#fff; color:#263746; }
 .participants { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.75rem; padding:1rem; }
 .participant { min-width:0; display:flex; align-items:center; gap:.65rem; padding:.75rem; border:1px solid #dce3e9; border-radius:6px; background:#fff; }
 .participant.active { border-color:#2f7c5d; box-shadow:inset 3px 0 #2f7c5d; }
@@ -228,11 +229,11 @@ select { min-width:0; width:100%; padding:.58rem; border:1px solid #bac6d0; bord
 .check-button:disabled { opacity:.45; cursor:not-allowed; }
 .microphone-status { margin:0; padding:.55rem 1rem; border-top:1px solid #e2e7ea; color:#52616d; font-size:.78rem; text-align:center; }
 .room-error { margin:0; padding:.65rem 1rem; border-top:1px solid #efd2d2; background:#fff0f0; color:#922; }
-.embedded .device-row { border-color:#354148; background:#182126; color:#c7d2d6; }
-.embedded select { border-color:#4a585e; background:#222d32; color:#edf3f4; }
-.embedded .check-button { border-color:#4a585e; background:#222d32; color:#edf3f4; }
-.embedded .microphone-status { border-color:#354148; background:#182126; color:#aebcc2; }
-.embedded .room-error { border-color:#6b3f43; background:#321f22; color:#ffcccc; }
+.embedded .device-row { border-color:#e1e7ec; background:#f8fafb; color:#415665; }
+.embedded select { border-color:#c5d0d8; background:#fff; color:#263746; }
+.embedded .check-button { border-color:#c5d0d8; background:#fff; color:#315d7c; }
+.embedded .microphone-status { border-color:#e1e7ec; background:#f8fafb; color:#536572; }
+.embedded .room-error { border-color:#efd2d2; background:#fff0f0; color:#922; }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 @media (max-width:620px) { .participants { grid-template-columns:1fr; } .device-row { grid-template-columns:1fr 40px; } .device-row label { grid-column:1/-1; } }
 </style>

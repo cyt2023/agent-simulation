@@ -228,7 +228,7 @@ describe('Study1Participant stable meeting ownership', () => {
     await flushPromises()
 
     expect(mocks.fetchMyMaterials).toHaveBeenCalledWith('session-1')
-    expect(wrapper.text()).toContain('Your private material reference')
+    expect(wrapper.text()).toContain('Your assigned material')
     expect(wrapper.text()).toContain('Only T1 can use this hidden profile fact.')
   })
 

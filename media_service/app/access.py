@@ -14,6 +14,7 @@ class AccessDenied(ValueError):
 
 
 _ROOM_ACCESS = {
+    "PRE_VOTE": {"principal", "teammate_1", "teammate_2"},
     "PROXY_MEETING": {"teammate_1", "teammate_2", "proxy"},
     "HANDOFF": {"principal", "teammate_1", "teammate_2"},
     "SYNC_MEETING": {"principal", "teammate_1", "teammate_2"},

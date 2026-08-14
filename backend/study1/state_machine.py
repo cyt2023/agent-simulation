@@ -80,6 +80,11 @@ def missing_prerequisites(
         missing.extend(_all_roles(completion, "material_ack"))
     elif target is Study1Phase.PROXY_CONFIGURATION:
         missing.extend(_all_roles(completion, "pre_vote"))
+        if (
+            session.get("task_definition_id") == "resync-weekend-trip"
+            and not _is_true(completion, "kickoff_meeting_ended")
+        ):
+            missing.append("kickoff_meeting_ended")
     elif target is Study1Phase.PROXY_MEETING:
         for key in (
             "proxy_config:principal",

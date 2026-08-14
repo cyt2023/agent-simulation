@@ -30,6 +30,10 @@ INCIDENT_CATALOG: dict[str, IncidentDefinition] = {
             "callback_delivery_failed", "Callback delivery failed", "callback"
         ),
         IncidentDefinition("permission_denied", "Permission denied", "permission"),
+        IncidentDefinition("researcher_note", "Researcher note", "protocol", "info"),
+        IncidentDefinition(
+            "protocol_intervention", "Protocol intervention", "protocol", "info"
+        ),
         IncidentDefinition("protocol_violation", "Protocol violation", "protocol"),
     )
 }

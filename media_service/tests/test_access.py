@@ -25,6 +25,10 @@ def access_service():
 @pytest.mark.parametrize(
     ("phase", "role", "allowed"),
     [
+        ("PRE_VOTE", "principal", True),
+        ("PRE_VOTE", "teammate_1", True),
+        ("PRE_VOTE", "teammate_2", True),
+        ("PRE_VOTE", "proxy", False),
         ("PROXY_MEETING", "principal", False),
         ("PROXY_MEETING", "teammate_1", True),
         ("PROXY_MEETING", "teammate_2", True),

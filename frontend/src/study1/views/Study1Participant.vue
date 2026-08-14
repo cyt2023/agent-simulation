@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PhaseHeader from '../components/PhaseHeader.vue'
+import ParticipantActionGuide from '../components/ParticipantActionGuide.vue'
 import MaterialPhase from '../components/MaterialPhase.vue'
 import VotePhase from '../components/VotePhase.vue'
 import InstrumentPhase from '../components/InstrumentPhase.vue'
@@ -26,6 +27,7 @@ import {
   fetchCurrentInstrument,
   fetchMe,
   fetchMyMaterials,
+  fetchProtocolInterventions,
   fetchSharedArtifact,
   getStudy1Identity,
   logReviewUiEvent,
@@ -50,6 +52,7 @@ const session = ref(null)
 const identity = ref(getStudy1Identity())
 const materials = ref([])
 const currentInstrument = ref(null)
+const interventions = ref([])
 const sharedArtifacts = ref({
   team_final: null,
   followup_task: null,
@@ -68,11 +71,22 @@ const formalInstrumentRoles = {
 
 const phase = computed(() => session.value?.phase || 'SETUP')
 const role = computed(() => identity.value?.role || '')
+const isFormative = computed(() => session.value?.task_definition_id === 'resync-weekend-trip')
 const isParticipant = computed(() => ['principal', 'teammate_1', 'teammate_2'].includes(role.value))
 const capabilities = computed(() => session.value?.capabilities || {})
 const completedActions = computed(() => new Set(session.value?.my_completed_actions || []))
 const hasCompleted = type => completedActions.value.has(`${type}:${role.value}`)
 const hasAnyCompleted = types => types.some(type => hasCompleted(type))
+const participantTaskComplete = computed(() => {
+  const requirements = {
+    SETUP: ['consent'], MATERIAL_READING: ['material_ack'], PRE_VOTE: ['pre_individual', 'pre_vote'],
+    PROXY_CONFIGURATION: role.value === 'principal' ? ['proxy_config'] : ['proxy_ready'],
+    TENTATIVE_DECISION: ['tentative_individual', 'tentative_decision'],
+    DELEGATION_EXPECTATION: ['delegation_expectation'], COMPREHENSION_MEASUREMENT: ['comprehension_measurement'],
+    FINAL_DECISION: ['final_individual', 'final_decision'], POST_SURVEY: ['post_survey'],
+  }[phase.value] || []
+  return requirements.length > 0 && requirements.some(hasCompleted)
+})
 const currentCandidates = computed(() => (
   currentInstrument.value?.candidate_ids
   || currentInstrument.value?.candidates
@@ -109,11 +123,13 @@ const teammateBridgePhases = new Set([
   'SYNC_MEETING',
 ])
 const meetingWorkspaceVisible = computed(() => {
+  if (phase.value === 'PRE_VOTE' && isFormative.value) return true
   if (['HANDOFF', 'SYNC_MEETING'].includes(phase.value)) return true
   return ['teammate_1', 'teammate_2'].includes(role.value)
     && teammateBridgePhases.has(phase.value)
 })
 const workspaceTaskTitle = computed(() => ({
+  PRE_VOTE: 'Five-minute team kickoff',
   PROXY_MEETING: 'Discuss the assigned task',
   TENTATIVE_DECISION: 'Record the tentative decision',
   DELEGATION_EXPECTATION: 'Wait for P to record expectations',
@@ -123,6 +139,7 @@ const workspaceTaskTitle = computed(() => ({
   SYNC_MEETING: 'Synchronize as a three-person team',
 }[phase.value] || 'Current study step'))
 const workspaceTaskDescription = computed(() => ({
+  PRE_VOTE: 'Discuss initial trip preferences together, then record your individual judgment below.',
   PROXY_MEETING: 'Use the audio controls below the participant seats.',
   TENTATIVE_DECISION: 'Your audio connection remains available while you submit this form.',
   HANDOFF: 'Stay connected while the AI Proxy leaves and P joins.',
@@ -185,6 +202,9 @@ async function loadPhaseAssets() {
       [sharedArtifactKind]: await fetchSharedArtifact(sessionId, sharedArtifactKind),
     }
   }
+  interventions.value = phase.value === 'PROXY_MEETING' && ['teammate_1', 'teammate_2'].includes(role.value)
+    ? ((await fetchProtocolInterventions(sessionId)).interventions || [])
+    : []
 }
 
 async function bootstrap() {
@@ -318,6 +338,11 @@ function onPhaseEvent(event) {
   if (event?.session_id === identity.value?.session_id) refresh().catch(showError)
 }
 
+function onInterventionEvent(event) {
+  if (event?.session_id !== identity.value?.session_id) return
+  refresh().then(() => showTransientNotice('A study update has arrived.')).catch(showError)
+}
+
 watch(phase, (currentPhase, previousPhase) => {
   if (currentPhase !== previousPhase) {
     clearError()
@@ -337,6 +362,7 @@ onMounted(() => {
   onStudy1Event('study1_phase_updated', onPhaseEvent)
   onStudy1Event('study1_readiness_updated', onPhaseEvent)
   onStudy1Event('study1_session_terminated', onPhaseEvent)
+  onStudy1Event('study1_intervention_created', onInterventionEvent)
   bootstrap()
 })
 
@@ -346,6 +372,7 @@ onUnmounted(() => {
   offStudy1Event('study1_phase_updated', onPhaseEvent)
   offStudy1Event('study1_readiness_updated', onPhaseEvent)
   offStudy1Event('study1_session_terminated', onPhaseEvent)
+  offStudy1Event('study1_intervention_created', onInterventionEvent)
   leaveStudy1Session()
   audioSession.dispose()
 })
@@ -368,6 +395,7 @@ onUnmounted(() => {
         :session-id="identity.session_id"
       />
       <p class="role-label">Signed in as {{ role.replaceAll('_', ' ') }}</p>
+      <ParticipantActionGuide :phase="phase" :role="role" :completed="participantTaskComplete" />
       <p v-if="error" class="message error">{{ error }}</p>
       <p v-if="notice" class="message success">{{ notice }}</p>
       <Study1MeetingWorkspace
@@ -382,36 +410,57 @@ onUnmounted(() => {
         :remaining-seconds="session.remaining_seconds"
         @error="showTransientError($event)"
       >
-        <section v-if="showMaterialReference" class="material-reference">
-          <h2>Your private material reference</h2>
-          <p>Only the material assigned to your role is shown here.</p>
-          <article v-for="material in materials" :key="material.material_id">
-            <h3>{{ material.title }}</h3>
-            <p v-if="material.content">{{ material.content }}</p>
-            <a v-else-if="material.storage_uri" :href="material.storage_uri" target="_blank" rel="noopener">
-              Open assigned document
-            </a>
-          </article>
-        </section>
-        <VotePhase
-          v-if="phase === 'TENTATIVE_DECISION'"
-          title="Tentative decision"
-          variant="tentative"
-          :candidates="currentCandidates"
-          :busy="busy"
-          :locked="hasAnyCompleted(['tentative_individual', 'tentative_decision'])"
-          :available="Boolean(capabilities.submit_tentative_individual)"
-          @submit="submitDecision('tentative_individual', $event)"
-        />
-        <WaitingRoom
-          v-else-if="['DELEGATION_EXPECTATION', 'REVIEW', 'COMPREHENSION_MEASUREMENT'].includes(phase)"
-          message="Your audio connection is being kept ready. Wait for the researcher to continue."
-        />
-        <p v-else class="meeting-guidance">
-          {{ phase === 'PROXY_MEETING'
-            ? 'Discuss the task with the participants shown in the meeting.'
-            : 'Use the shared audio room for this stage.' }}
-        </p>
+        <div class="workspace-phase-content" :class="{ 'has-form': ['PRE_VOTE', 'TENTATIVE_DECISION'].includes(phase) }">
+          <section v-if="showMaterialReference" class="material-reference">
+            <span class="section-eyebrow">Private briefing</span>
+            <h2>Your assigned material</h2>
+            <p class="material-intro">Only the material assigned to your role is shown here.</p>
+            <article v-for="material in materials" :key="material.material_id">
+              <h3>{{ material.title }}</h3>
+              <p v-if="material.content">{{ material.content }}</p>
+              <a v-else-if="material.storage_uri" :href="material.storage_uri" target="_blank" rel="noopener">
+                Open assigned document
+              </a>
+            </article>
+          </section>
+          <div class="phase-action">
+            <aside v-if="phase === 'PROXY_MEETING' && interventions.length" class="intervention-card">
+              <strong>Research update</strong>
+              <p v-for="item in interventions" :key="item.incident_id">{{ item.message || item.description }}</p>
+            </aside>
+            <VotePhase
+              v-if="phase === 'PRE_VOTE'"
+              title="Your initial judgment"
+              prompt="After the kickoff, record your preferred trip direction and why."
+              variant="pre"
+              :candidates="currentCandidates"
+              :busy="busy"
+              :locked="hasAnyCompleted(['pre_individual', 'pre_vote'])"
+              :available="Boolean(capabilities.submit_pre_individual)"
+              @submit="submitDecision('pre_individual', $event)"
+            />
+            <VotePhase
+              v-else-if="phase === 'TENTATIVE_DECISION'"
+              title="Tentative decision"
+              variant="tentative"
+              :formative="isFormative"
+              :candidates="currentCandidates"
+              :busy="busy"
+              :locked="hasAnyCompleted(['tentative_individual', 'tentative_decision'])"
+              :available="Boolean(capabilities.submit_tentative_individual)"
+              @submit="submitDecision('tentative_individual', $event)"
+            />
+            <WaitingRoom
+              v-else-if="['DELEGATION_EXPECTATION', 'REVIEW', 'COMPREHENSION_MEASUREMENT'].includes(phase)"
+              message="Your audio connection is being kept ready. Wait for the researcher to continue."
+            />
+            <p v-else class="meeting-guidance">
+              {{ phase === 'PROXY_MEETING'
+                ? 'Discuss the task with the participants shown in the meeting.'
+                : 'Use the shared audio room for this stage.' }}
+            </p>
+          </div>
+        </div>
       </Study1MeetingWorkspace>
       <div v-else class="card">
         <section v-if="showMaterialReference" class="material-reference">
@@ -428,6 +477,7 @@ onUnmounted(() => {
         <section v-if="phase === 'SETUP'">
           <ConsentPhase
             :role="role"
+            :formative="isFormative"
             :consent-version="session.consent_version"
             :busy="busy"
             :locked="hasCompleted('consent')"
@@ -440,7 +490,8 @@ onUnmounted(() => {
           v-else-if="phase === 'MATERIAL_READING'"
           :materials="materials"
           :busy="busy"
-          @acknowledge="submit('material_ack', { acknowledged: true })"
+          :formative="isFormative"
+          @acknowledge="submit('material_ack', $event)"
         />
         <VotePhase
           v-else-if="phase === 'PRE_VOTE'"
@@ -457,6 +508,7 @@ onUnmounted(() => {
           :role="role"
           :materials="materials"
           :busy="busy"
+          :formative="isFormative"
           @submit="submit(role === 'principal' ? 'proxy_config' : 'proxy_ready', $event)"
         />
         <WaitingRoom
@@ -513,6 +565,7 @@ onUnmounted(() => {
             :candidates="currentCandidates"
             :artifact="sharedArtifacts.team_final"
             :busy="busy"
+            :formative="isFormative"
             :can-edit="Boolean(capabilities.edit_team_final)"
             :can-confirm="Boolean(capabilities.confirm_team_final)"
             @edit="saveSharedArtifact('team_final', $event)"
@@ -533,6 +586,8 @@ onUnmounted(() => {
           title="Follow-up collaboration task"
           kind="followup_task"
           :role="role"
+          :formative="isFormative"
+          :candidates="currentCandidates"
           :artifact="sharedArtifacts.followup_task"
           :busy="busy"
           :can-edit="Boolean(capabilities.edit_followup_task)"
@@ -565,16 +620,24 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-:global(body) { background:#eef1f2; }
-.study-shell { width:min(1180px, calc(100% - 2rem)); min-height:100vh; margin:1.25rem auto 2rem; color:#263746; font-family:Inter, ui-sans-serif, system-ui, sans-serif; }
+:global(body) { background:#f3f5f7; }
+.study-shell { width:min(1240px, calc(100% - 2rem)); min-height:100vh; margin:1.25rem auto 2rem; color:#263746; font-family:Inter, ui-sans-serif, system-ui, sans-serif; }
 .card { background:#f9fbfc; border:1px solid #dce3e9; border-radius:8px; margin-top:1.25rem; padding:1.5rem; box-shadow:0 10px 28px rgba(39,58,74,.06); }
-.role-label { color:#667482; font-size:.85rem; text-transform:capitalize; }
+.role-label { width:max-content; margin:.8rem 0; padding:.38rem .65rem; border:1px solid #cfe0ed; border-radius:7px; background:#edf5fb; color:#226392; font-size:.78rem; font-weight:750; text-transform:capitalize; }
 .meeting-guidance { margin:0; color:#5f6f79; line-height:1.55; }
 .final-decision-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:1.25rem; }
-.material-reference { margin:0 0 1rem; padding:1rem; border:1px solid #d7e0e7; border-radius:10px; background:#fff; }
-.material-reference h2 { margin-top:0; }
+.workspace-phase-content { display:grid; gap:1rem; }
+.workspace-phase-content.has-form { grid-template-columns:minmax(280px,.8fr) minmax(0,1.35fr); align-items:start; }
+.phase-action { min-width:0; padding:1.25rem; border:1px solid #d8e0e7; border-radius:12px; background:#fff; box-shadow:0 8px 24px rgba(34,58,78,.055); }
+.material-reference { margin:0; padding:1.25rem; border:1px solid #d8e0e7; border-radius:12px; background:#fff; box-shadow:0 8px 24px rgba(34,58,78,.055); }
+.section-eyebrow { color:#27745f; font-size:.72rem; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+.material-reference h2 { margin:.3rem 0 .35rem; font-size:1.15rem; color:#203446; }
+.material-intro { color:#687985; font-size:.82rem; }
 .material-reference article { margin-top:.8rem; padding-top:.8rem; border-top:1px solid #e5ebf0; }
-.material-reference p { white-space:pre-wrap; line-height:1.55; }
+.material-reference h3 { margin:.1rem 0 .55rem; color:#203446; font-size:1rem; }
+.material-reference p { white-space:pre-wrap; line-height:1.58; }
+.intervention-card { margin-bottom:1rem; padding:1rem; border:2px solid #b66b1f; border-radius:10px; background:#fff6e9; color:#6f3d0d; }
+.intervention-card p { margin:.5rem 0 0; white-space:pre-wrap; }
 .message { padding:.75rem 1rem; border-radius:8px; animation:message-in .18s ease-out; }
 .error { background:#fff0f0; color:#9b2828; }
 .success { background:#e9f7ef; color:#17633c; }
@@ -582,5 +645,6 @@ onUnmounted(() => {
 button { border:0; border-radius:8px; background:#245f8e; color:white; padding:.7rem 1rem; font:inherit; font-weight:700; cursor:pointer; }
 button:disabled { opacity:.5; cursor:not-allowed; }
 @keyframes message-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:translateY(0); } }
-@media (max-width:760px) { .final-decision-grid { grid-template-columns:1fr; } }
+@media (max-width:900px) { .workspace-phase-content.has-form { grid-template-columns:1fr; } }
+@media (max-width:760px) { .study-shell { width:min(100% - 1rem, 1240px); margin:.5rem auto 1rem; } .final-decision-grid { grid-template-columns:1fr; } .phase-action,.material-reference { padding:1rem; } }
 </style>

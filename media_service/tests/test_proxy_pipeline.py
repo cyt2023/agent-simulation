@@ -8,8 +8,9 @@ import zipfile
 
 import pytest
 
-from media_service.app.pipeline import PROXY_PROMPT, ProxyMediaPipeline
+from media_service.app.pipeline import PROXY_PROMPT, ProxyMediaPipeline, _clean_proxy_response
 from media_service.app.providers.base import AsrResult
+from media_service.app.providers.openai_speech_realtime import RealtimeSpeechResult
 
 
 class FakeAsr:
@@ -22,6 +23,25 @@ class FakeAsr:
         assert payload == b"human-pcm"
         yield AsrResult(
             text="The north route has lower cost.",
+            start_ms=100,
+            end_ms=900,
+            confidence=0.93,
+            is_final=True,
+        )
+
+
+class DistinctAsr(FakeAsr):
+    async def transcribe(self, audio: AsyncIterator[bytes], *, speaker: str):
+        payload = b""
+        async for chunk in audio:
+            payload += chunk
+        assert payload == b"human-pcm"
+        yield AsrResult(
+            text=(
+                "What is P's budget?"
+                if speaker == "teammate_1"
+                else "What transportation does P prefer?"
+            ),
             start_ms=100,
             end_ms=900,
             confidence=0.93,
@@ -61,6 +81,35 @@ class FakeTts:
         yield b"proxy-pcm-2"
 
 
+class IntroductionTts:
+    version = "introduction-tts-v1"
+
+    def __init__(self):
+        self.requests = []
+
+    async def synthesize(self, text):
+        self.requests.append(text)
+        yield b"even-pcm"
+
+
+class FakeRealtimeSpeech:
+    version = "openai-realtime:test:marin"
+
+    def __init__(self):
+        self.calls = []
+
+    async def respond(self, pcm, *, instructions, on_audio):
+        self.calls.append((pcm, instructions))
+        await on_audio(b"native-audio-1")
+        await on_audio(b"native-audio-2")
+        return RealtimeSpeechResult(
+            user_text="我们先比较交通时间。",
+            assistant_text="P 更看重交通时间，我们可以先比较通勤成本。",
+            provider_version=self.version,
+            latency_ms=123,
+        )
+
+
 def test_proxy_prompt_explicitly_limits_live_participation_to_neutral_relay():
     prompt = PROXY_PROMPT.casefold()
 
@@ -70,9 +119,138 @@ def test_proxy_prompt_explicitly_limits_live_participation_to_neutral_relay():
         "do not persuade",
         "do not pressure",
         "do not present any option as best",
-        "attribute p-authorized",
     ):
         assert required in prompt
+    assert "interface_language" in prompt
+    assert "do not repeat" in prompt
+    assert "do not preface" in prompt
+
+
+def test_proxy_response_removes_robotic_authorization_preface():
+    assert _clean_proxy_response("根据授权材料，P 更看重交通时间。") == (
+        "P 更看重交通时间。"
+    )
+    assert _clean_proxy_response("根据P授权的信息：P 希望控制预算。") == (
+        "P 希望控制预算。"
+    )
+    assert _clean_proxy_response("P 更看重交通时间。") == "P 更看重交通时间。"
+
+
+@pytest.mark.asyncio
+async def test_proxy_pipeline_suppresses_repeated_response_before_tts(repository, tmp_path):
+    published = []
+    llm = FakeLlm()
+
+    async def publish(session_id, chunk):
+        published.append((session_id, chunk))
+
+    pipeline = ProxyMediaPipeline(
+        repository,
+        FakeAsr(),
+        llm,
+        FakeTts(),
+        publish_audio=publish,
+        media_root=tmp_path,
+        proxy_prompt_version="proxy-v1",
+        summary_prompt_version="neutral-summary-v1",
+    )
+    pipeline.start_session("session-repeat", "runtime-repeat", {"materials": []})
+
+    await pipeline.process_utterance(
+        "session-repeat", "teammate_1", b"human-pcm", start_ms=100, end_ms=900
+    )
+    await pipeline.process_utterance(
+        "session-repeat", "teammate_2", b"human-pcm", start_ms=1000, end_ms=1800
+    )
+
+    assert len(llm.calls) == 2
+    assert b"".join(chunk for _session_id, chunk in published) == (
+        b"proxy-pcm-1proxy-pcm-2"
+    )
+    statuses = [
+        row["status"]
+        for row in pipeline.agent_log("session-repeat", "runtime-repeat")
+        if row["event"] == "proxy_generation"
+    ]
+    assert statuses == ["published", "duplicate_suppressed"]
+    assert repository.pending_outbox()[-1].event_type == (
+        "MEDIA_PROXY_DUPLICATE_SUPPRESSED"
+    )
+
+
+@pytest.mark.asyncio
+async def test_distinct_question_retries_duplicate_draft_instead_of_going_silent(
+    repository, tmp_path
+):
+    published = []
+    llm = FakeLlm()
+
+    async def publish(session_id, chunk):
+        published.append((session_id, chunk))
+
+    pipeline = ProxyMediaPipeline(
+        repository,
+        DistinctAsr(),
+        llm,
+        FakeTts(),
+        publish_audio=publish,
+        media_root=tmp_path,
+        proxy_prompt_version="proxy-v1",
+        summary_prompt_version="neutral-summary-v1",
+    )
+    pipeline.start_session("session-distinct", "runtime-distinct", {"materials": []})
+
+    await pipeline.process_utterance(
+        "session-distinct", "teammate_1", b"human-pcm", start_ms=100, end_ms=900
+    )
+    await pipeline.process_utterance(
+        "session-distinct", "teammate_2", b"human-pcm", start_ms=1000, end_ms=1800
+    )
+
+    assert len(llm.calls) == 3
+    assert len(published) == 4
+    rows = [
+        row
+        for row in pipeline.agent_log("session-distinct", "runtime-distinct")
+        if row["event"] == "proxy_generation"
+    ]
+    assert [row["status"] for row in rows] == ["published", "published"]
+    assert rows[-1]["duplicate_retry"] is True
+
+
+@pytest.mark.asyncio
+async def test_proxy_announcement_uses_configured_chinese_and_is_audited(repository, tmp_path):
+    published = []
+    tts = IntroductionTts()
+
+    async def publish(session_id, chunk):
+        published.append((session_id, chunk))
+
+    pipeline = ProxyMediaPipeline(
+        repository,
+        FakeAsr(),
+        FakeLlm(),
+        tts,
+        publish_audio=publish,
+        media_root=tmp_path,
+        proxy_prompt_version="proxy-v1",
+        summary_prompt_version="neutral-summary-v1",
+    )
+    pipeline.start_session(
+        "session-zh", "runtime-zh", {"interface_language": "zh-CN"}
+    )
+
+    await pipeline.announce_proxy("session-zh")
+
+    assert tts.requests == [
+        "大家好，我是代表 P 参加本次讨论的 AI 代理。"
+        "我只会分享 P 授权的信息，不会替 P 作出最终决定。"
+    ]
+    assert published == [("session-zh", b"even-pcm")]
+    assert pipeline.agent_log("session-zh", "runtime-zh")[0]["language"] == "zh-CN"
+    segment = repository.list_session_segments("session-zh")[0]
+    assert segment.speaker == "proxy"
+    assert segment.text.startswith("大家好")
 
 
 @pytest.mark.asyncio
@@ -104,10 +282,11 @@ async def test_proxy_pipeline_transcribes_replies_and_persists_artifacts(reposit
     )
     await pipeline.finalize("session-1", phase_version=5)
 
-    assert published == [
-        ("session-1", b"proxy-pcm-1"),
-        ("session-1", b"proxy-pcm-2"),
-    ]
+    assert all(session_id == "session-1" for session_id, _chunk in published)
+    assert all(len(chunk) % 2 == 0 for _session_id, chunk in published)
+    assert b"".join(chunk for _session_id, chunk in published) == (
+        b"proxy-pcm-1proxy-pcm-2"
+    )
     segments = repository.list_session_segments("session-1")
     assert [(item.speaker, item.text) for item in segments] == [
         ("teammate_1", "The north route has lower cost."),
@@ -266,4 +445,56 @@ async def test_human_barge_in_cancels_proxy_audio_and_is_audited(repository, tmp
 
     assert published == []
     assert all(row.speaker != "proxy" for row in repository.list_session_segments("session-1"))
+    assert (
+        pipeline.sessions["session-1"].interrupted_response_text
+        == "I heard that the north route has lower cost."
+    )
     assert repository.pending_outbox()[-1].event_type == "MEDIA_BARGE_IN"
+
+
+@pytest.mark.asyncio
+async def test_proxy_pipeline_uses_native_realtime_speech_to_speech(repository, tmp_path):
+    published = []
+    realtime = FakeRealtimeSpeech()
+
+    async def publish(session_id, chunk, **_kwargs):
+        published.append((session_id, chunk))
+
+    pipeline = ProxyMediaPipeline(
+        repository,
+        FakeAsr(),
+        FakeLlm(),
+        FakeTts(),
+        publish_audio=publish,
+        media_root=tmp_path,
+        proxy_prompt_version="proxy-v1",
+        summary_prompt_version="neutral-summary-v1",
+        realtime_speech=realtime,
+    )
+    pipeline.start_session(
+        "session-realtime",
+        "runtime-realtime",
+        {
+            "interface_language": "zh-CN",
+            "proxy_config": {"authority_level": "share_only"},
+        },
+    )
+
+    await pipeline.process_utterance(
+        "session-realtime",
+        "teammate_1",
+        b"human-pcm",
+        start_ms=100,
+        end_ms=900,
+    )
+
+    assert realtime.calls[0][0] == b"human-pcm"
+    assert "share_only" in realtime.calls[0][1]
+    assert b"".join(chunk for _session, chunk in published) == (
+        b"native-audio-1native-audio-2"
+    )
+    segments = repository.list_session_segments("session-realtime")
+    assert [(row.speaker, row.text) for row in segments] == [
+        ("teammate_1", "我们先比较交通时间。"),
+        ("proxy", "P 更看重交通时间，我们可以先比较通勤成本。"),
+    ]

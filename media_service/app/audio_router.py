@@ -36,17 +36,24 @@ class AudioPipelineRouter:
         publish_audio: Callable[[str, bytes], Awaitable[None]] | None = None,
         begin_proxy_audio: Callable[[str, str], Any] | None = None,
         interrupt_proxy_audio: Callable[[str], Awaitable[Any]] | None = None,
+        vad_threshold: int = 350,
+        vad_min_speech_ms: int = 450,
+        vad_end_silence_ms: int = 1200,
     ):
         self.pipeline = pipeline
         self.media_root = Path(media_root)
         self.publish_audio = publish_audio
         self.begin_proxy_audio_callback = begin_proxy_audio
         self.interrupt_proxy_audio_callback = interrupt_proxy_audio
+        self.vad_threshold = vad_threshold
+        self.vad_min_speech_ms = vad_min_speech_ms
+        self.vad_end_silence_ms = vad_end_silence_ms
         self._publish_accepts_generation = _accepts_keyword(
             publish_audio, "generation"
         )
         self.sessions: dict[str, RouterSession] = {}
         self.detectors: dict[tuple[str, str, str], VoiceActivityBuffer] = {}
+        self.barge_in_started: set[tuple[str, str, str]] = set()
         self.recorders: dict[tuple[str, str, str], PcmWaveRecorder] = {}
         self.recording_track_starts: dict[tuple[str, str, str], int] = {}
         self.tasks: dict[str, set[asyncio.Task]] = {}
@@ -80,6 +87,9 @@ class AudioPipelineRouter:
             ),
         )
         self.tasks.setdefault(session_id, set())
+
+    async def announce_proxy(self, session_id: str) -> None:
+        await self.pipeline.announce_proxy(session_id)
 
     def _recorder(
         self, session_id: str, speaker: str, *, sample_rate: int
@@ -128,17 +138,27 @@ class AudioPipelineRouter:
         ).write(pcm)
         key = (session_id, state.runtime_id, speaker)
         detector = self.detectors.setdefault(
-            key, VoiceActivityBuffer(sample_rate=frame.sample_rate)
+            key,
+            VoiceActivityBuffer(
+                sample_rate=frame.sample_rate,
+                threshold=self.vad_threshold,
+                min_speech_ms=self.vad_min_speech_ms,
+                end_silence_ms=self.vad_end_silence_ms,
+            ),
         )
-        was_speaking = detector.start_ms is not None
         utterances = detector.feed(pcm)
-        if not was_speaking and detector.start_ms is not None:
+        # Do not cancel Proxy speech on a single loud frame: laptop fan noise,
+        # key clicks, and echo were previously interpreted as interruptions.
+        # A short sustained human utterance still produces responsive barge-in.
+        if detector.speech_ms >= 180 and key not in self.barge_in_started:
+            self.barge_in_started.add(key)
             interrupt = getattr(self.pipeline, "interrupt", None)
             if interrupt:
                 interrupted = interrupt(session_id, speaker)
                 if interrupted:
                     await self.interrupt_proxy_audio(session_id)
         for utterance in utterances:
+            self.barge_in_started.discard(key)
             task = asyncio.create_task(
                 self.pipeline.process_utterance(
                     session_id,
@@ -150,6 +170,8 @@ class AudioPipelineRouter:
             )
             self.tasks[session_id].add(task)
             task.add_done_callback(self.tasks[session_id].discard)
+        if detector.start_ms is None:
+            self.barge_in_started.discard(key)
 
     def begin_proxy_playback(self, session_id: str, turn_id: str):
         if not self.begin_proxy_audio_callback:

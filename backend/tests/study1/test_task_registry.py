@@ -394,6 +394,32 @@ def test_formal_session_persists_stable_role_and_fact_assignments(memory_service
     assert after == before
 
 
+def test_formal_session_fills_unsubmitted_phase_durations(memory_service):
+    task = memory_service.create_task_definition(RESEARCHER, valid_task_payload())
+    memory_service.validate_task_definition(task["task_definition_id"], RESEARCHER)
+
+    created = memory_service.create_session(
+        "formal-partial-durations",
+        task_definition_id=task["task_definition_id"],
+        experiment_config={
+            "phase_durations_seconds": {
+                "MATERIAL_READING": 600,
+                "PROXY_MEETING": 900,
+            }
+        },
+    )
+
+    session_id = created["session"]["session_id"]
+    durations = memory_service.repository.sessions[session_id]["experiment_config"][
+        "phase_durations_seconds"
+    ]
+    assert durations["MATERIAL_READING"] == 600
+    assert durations["PROXY_MEETING"] == 900
+    assert durations["SETUP"] == 0
+    assert durations["POST_SURVEY"] == 0
+    assert durations["COMPLETED"] == 0
+
+
 def test_formal_materials_are_rendered_from_visible_registered_facts(memory_service):
     task = memory_service.create_task_definition(RESEARCHER, valid_task_payload())
     memory_service.validate_task_definition(task["task_definition_id"], RESEARCHER)
@@ -409,6 +435,29 @@ def test_formal_materials_are_rendered_from_visible_registered_facts(memory_serv
     assert "known to T1" not in principal[0]["content"]
     assert "known to T1" in teammate_1[0]["content"]
     assert "known to P" not in teammate_1[0]["content"]
+
+
+def test_formal_session_keeps_researcher_private_materials_with_task_facts(memory_service):
+    task = memory_service.create_task_definition(RESEARCHER, valid_task_payload())
+    memory_service.validate_task_definition(task["task_definition_id"], RESEARCHER)
+    created = memory_service.create_session(
+        "formal-custom-materials",
+        task_definition_id=task["task_definition_id"],
+        materials_by_role={
+            "teammate_2": [
+                {
+                    "title": "T2 private preference card",
+                    "content": "Must return before 6 PM on Sunday.",
+                }
+            ]
+        },
+    )
+
+    materials = memory_service.get_materials(
+        created["session"]["session_id"], "teammate_2"
+    )
+    assert any("known to T2" in item.get("content", "") for item in materials)
+    assert any("return before 6 PM" in item.get("content", "") for item in materials)
 
 
 def test_sql_formal_assignments_and_private_materials_survive_reconnect(sql_service):

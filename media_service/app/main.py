@@ -61,6 +61,7 @@ def create_app(
             media_root=resolved_settings.media_root,
             proxy_prompt_version=resolved_settings.proxy_prompt_version,
             summary_prompt_version=resolved_settings.summary_prompt_version,
+            realtime_speech=providers.realtime_speech,
         )
         audio_router = AudioPipelineRouter(
             pipeline,
@@ -68,6 +69,9 @@ def create_app(
             publish_audio=livekit_runtime.publish_audio,
             begin_proxy_audio=livekit_runtime.begin_proxy_audio,
             interrupt_proxy_audio=livekit_runtime.interrupt_proxy_audio,
+            vad_threshold=resolved_settings.formal_vad_threshold,
+            vad_min_speech_ms=resolved_settings.formal_vad_min_speech_ms,
+            vad_end_silence_ms=resolved_settings.formal_vad_end_silence_ms,
         )
         pipeline.publish_audio = audio_router.publish_proxy_audio
         pipeline.begin_proxy_playback = audio_router.begin_proxy_playback

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class MediaCommand(StrEnum):
+    START_KICKOFF_MEETING = "START_KICKOFF_MEETING"
     START_PROXY_MEETING = "START_PROXY_MEETING"
     END_CURRENT_MEETING = "END_CURRENT_MEETING"
     BEGIN_HANDOFF = "BEGIN_HANDOFF"

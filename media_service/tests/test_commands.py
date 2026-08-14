@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from media_service.app.commands import CommandService
+from media_service.app.commands import CommandService, semantic_key
 from media_service.app.config import Settings
 from media_service.app.main import create_app
 from media_service.app.schemas import CommandEnvelope
@@ -85,6 +85,19 @@ def test_unsupported_command_is_rejected(command_payload):
         json=command_payload,
     )
     assert response.status_code == 422
+
+
+def test_end_meeting_allows_a_new_researcher_attempt_in_the_same_phase(command_payload):
+    command_payload["command"] = "END_CURRENT_MEETING"
+    command_payload["payload"] = {}
+    first = CommandEnvelope.model_validate(command_payload)
+    second = CommandEnvelope.model_validate({
+        **command_payload,
+        "command_id": "second-end-attempt",
+    })
+
+    assert semantic_key(first) != semantic_key(second)
+    assert semantic_key(first) == semantic_key(first)
 
 
 def test_start_proxy_rejects_missing_authorized_context(command_payload):

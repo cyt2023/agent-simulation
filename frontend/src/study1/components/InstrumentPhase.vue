@@ -30,6 +30,9 @@ const complete = computed(() => items.value.every(item => (
     && answers[item.item_id] !== undefined
   )
 )))
+const remainingRequired = computed(() => items.value.filter(item => (
+  item.required && (answers[item.item_id] === '' || answers[item.item_id] === null || answers[item.item_id] === undefined)
+)).length)
 
 function defaultValue(item) {
   if (item.response_type === 'integer') return Number(item.constraints?.min || 1)
@@ -95,6 +98,9 @@ function submit() {
         </template>
       </label>
     </fieldset>
+    <p v-if="!locked && available && remainingRequired" class="required-note">
+      Complete {{ remainingRequired }} required {{ remainingRequired === 1 ? 'answer' : 'answers' }} to unlock submission.
+    </p>
     <button
       data-test="submit-instrument"
       :disabled="busy || locked || !available || !instrument || !complete"
@@ -114,4 +120,5 @@ output { color:#245f8e; font-weight:800; }
 .locked { padding:.75rem .9rem; border-radius:8px; background:#e9f7ef; color:#17633c; }
 .unavailable { padding:.75rem .9rem; border-radius:8px; background:#f1f4f6; color:#5d6b75; }
 .muted { color:#667482; }
+.required-note { padding:.75rem .9rem; border:1px solid #e2bf78; border-radius:8px; background:#fff8e7; color:#684d16; font-size:.84rem; }
 </style>

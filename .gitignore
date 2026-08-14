@@ -2,3 +2,6 @@
 .pytest_cache/
 pytest-cache-files-*/
 **/pytest-cache-files-*/
+__pycache__/
+*.py[cod]
+tmp/

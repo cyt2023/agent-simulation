@@ -250,6 +250,7 @@ REVIEW_UI_EVENTS = {
     "critical_marker",
     "recording_replay",
     "rtc_metric_sample",
+    "review_ready_to_rejoin",
 }
 
 
@@ -3519,6 +3520,8 @@ def _dashboard_payload(
     return {
         "session_id": session["session_id"],
         "session_name": session["session_name"],
+        "task_definition_id": session.get("task_definition_id"),
+        "task_version": session.get("task_version"),
         "phase": session["phase"],
         "phase_version": session["phase_version"],
         "phase_started_at": session["phase_started_at"],
@@ -3587,7 +3590,9 @@ def _apply_media_event(session: dict[str, Any], envelope: dict[str, Any]) -> Non
             raise ActionNotAllowedInPhase(session["phase"], Study1Phase.HANDOFF.value)
         session["completion"]["handoff_complete"] = True
     elif event_type == "MEETING_ENDED":
-        if session["phase"] == Study1Phase.PROXY_MEETING.value:
+        if session["phase"] == Study1Phase.PRE_VOTE.value:
+            session["completion"]["kickoff_meeting_ended"] = True
+        elif session["phase"] == Study1Phase.PROXY_MEETING.value:
             session["completion"]["proxy_meeting_ended"] = True
         elif session["phase"] == Study1Phase.SYNC_MEETING.value:
             session["completion"]["sync_meeting_ended"] = True
@@ -3791,9 +3796,9 @@ class Study1Service:
             defaults = formal_protocol_defaults(
                 str(raw_config.get("randomization_seed") or "") or None
             )
-            defaults.update(raw_config)
-            default_durations = defaults["phase_durations_seconds"]
+            default_durations = copy.deepcopy(defaults["phase_durations_seconds"])
             requested_durations = raw_config.get("phase_durations_seconds") or {}
+            defaults.update(raw_config)
             defaults["phase_durations_seconds"] = {
                 **default_durations,
                 **requested_durations,
@@ -3916,7 +3921,9 @@ class Study1Service:
                 }
             )
         material_source = (
-            _registered_task_materials(registered_task)
+            _merge_registered_task_materials(
+                registered_task, materials_by_role or {}
+            )
             if registered_task
             else (materials_by_role or {})
         )
@@ -4277,7 +4284,9 @@ class Study1Service:
             raise Study1ServiceError("SESSION_NOT_FOUND", "Session not found", 404)
         if session.get("protocol_mode") != "formal_v2":
             raise Study1ServiceError("FORMAL_PROTOCOL_REQUIRED", "Formal protocol required", 409)
-        catalog = load_instrument_catalog()
+        catalog = load_instrument_catalog(
+            formative=session.get("task_definition_id") == "resync-weekend-trip"
+        )
         instrument = instrument_for(catalog, session["phase"], identity["role"])
         if instrument is None:
             raise Study1ServiceError(
@@ -4499,6 +4508,7 @@ class Study1Service:
     ) -> None:
         if identity.get("role") != Study1Role.PRINCIPAL.value:
             return
+        session = self.repository.get_session(session_id) or {}
         if not isinstance(payload, dict) or payload.get("authorization_confirmed") is not True:
             raise Study1ServiceError(
                 "PROXY_AUTHORIZATION_REQUIRED",
@@ -4541,6 +4551,29 @@ class Study1Service:
                 "P can authorize only P's own Hidden Profile materials",
                 400,
             )
+        if session.get("task_definition_id") == "resync-weekend-trip":
+            required_text = ("custom_preference", "trip_restriction")
+            if any(not str(payload.get(field) or "").strip() for field in required_text):
+                raise Study1ServiceError(
+                    "FORMATIVE_DELEGATION_CARD_REQUIRED",
+                    "The trip preference and restriction fields are required",
+                    400,
+                )
+            preferences = payload.get("ranked_preferences")
+            if not isinstance(preferences, list) or not preferences:
+                raise Study1ServiceError(
+                    "FORMATIVE_DELEGATION_CARD_REQUIRED",
+                    "ranked_preferences must contain at least one item",
+                    400,
+                )
+            if payload.get("unknown_situation_policy") not in {
+                "infer", "ask", "defer", "require_principal"
+            }:
+                raise Study1ServiceError(
+                    "INVALID_UNKNOWN_SITUATION_POLICY",
+                    "Unknown-situation policy is invalid",
+                    400,
+                )
 
     def revise_submission(
         self,
@@ -4674,6 +4707,72 @@ class Study1Service:
             metadata or {},
         )
 
+    def create_protocol_intervention(
+        self,
+        session_id: str,
+        actor: dict[str, Any],
+        intervention_type: str,
+        content: str,
+        audience: list[str] | None = None,
+    ) -> dict[str, Any]:
+        session = self.repository.get_session(session_id)
+        if session is None:
+            raise Study1ServiceError("SESSION_NOT_FOUND", "Session not found", 404)
+        if actor.get("role") != Study1Role.RESEARCHER.value:
+            raise Study1ServiceError("FORBIDDEN", "Researcher role required", 403)
+        if session.get("phase") != Study1Phase.PROXY_MEETING.value:
+            raise ActionNotAllowedInPhase(
+                str(session.get("phase")), Study1Phase.PROXY_MEETING.value
+            )
+        kind = str(intervention_type or "").strip()
+        if kind not in {"change_card", "question_reminder", "time_warning"}:
+            raise Study1ServiceError(
+                "INVALID_INTERVENTION_TYPE", "Unknown protocol intervention type", 400
+            )
+        message = str(content or "").strip()
+        if not message:
+            raise Study1ServiceError(
+                "INTERVENTION_CONTENT_REQUIRED", "Intervention content is required", 400
+            )
+        targets = audience or ["teammate_1", "teammate_2"]
+        allowed = {"teammate_1", "teammate_2"}
+        if not targets or not set(targets) <= allowed:
+            raise Study1ServiceError(
+                "INVALID_INTERVENTION_AUDIENCE", "Interventions may target T1 and T2", 400
+            )
+        return self.repository.add_incident(
+            session_id,
+            actor,
+            "protocol_intervention",
+            "info",
+            message,
+            {
+                "intervention_type": kind,
+                "audience": sorted(set(targets)),
+                "phase": session["phase"],
+                "phase_version": session["phase_version"],
+            },
+        )
+
+    def list_protocol_interventions(
+        self, session_id: str, actor: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        session = self.repository.get_session(session_id)
+        if session is None:
+            raise Study1ServiceError("SESSION_NOT_FOUND", "Session not found", 404)
+        role = str(actor.get("role") or "")
+        if role not in {"researcher", "teammate_1", "teammate_2"}:
+            raise Study1ServiceError("FORBIDDEN", "Interventions are not visible", 403)
+        incidents = self.repository.export_data(session_id).get("incidents") or []
+        visible = []
+        for item in incidents:
+            if item.get("category") != "protocol_intervention":
+                continue
+            audience = (item.get("metadata") or {}).get("audience") or []
+            if role == "researcher" or role in audience:
+                visible.append(copy.deepcopy(item))
+        return sorted(visible, key=lambda item: str(item.get("created_at") or ""))
+
     def participant_status(
         self, session_id: str, identity: dict[str, Any], online: bool
     ) -> None:
@@ -4706,6 +4805,7 @@ class Study1Service:
         if command != "STOP_SESSION":
             self._authorize(session, "issue_media_command", str(actor.get("role") or ""))
         required = {
+            "START_KICKOFF_MEETING": Study1Phase.PRE_VOTE.value,
             "START_PROXY_MEETING": Study1Phase.PROXY_MEETING.value,
             "BEGIN_HANDOFF": Study1Phase.HANDOFF.value,
             "START_SYNC_MEETING": Study1Phase.SYNC_MEETING.value,
@@ -4715,10 +4815,19 @@ class Study1Service:
             raise ActionNotAllowedInPhase(session["phase"], required)
         command_payload = copy.deepcopy(payload or {})
         if command == "START_PROXY_MEETING":
+            interface_language = str(
+                command_payload.get("interface_language") or "en"
+            )
+            if interface_language not in {"en", "zh-CN"}:
+                interface_language = "en"
             command_payload = {
-                "authorized_context": self._proxy_authorized_context(session_id)
+                "authorized_context": {
+                    **self._proxy_authorized_context(session_id),
+                    "interface_language": interface_language,
+                }
             }
         if command == "END_CURRENT_MEETING" and session["phase"] not in (
+            Study1Phase.PRE_VOTE.value,
             Study1Phase.PROXY_MEETING.value,
             Study1Phase.SYNC_MEETING.value,
         ):
@@ -4885,6 +4994,11 @@ class Study1Service:
         role = str(identity.get("role") or "")
         self._authorize(session, "issue_media_access", role)
         allowed = {
+            Study1Phase.PRE_VOTE.value: {
+                Study1Role.PRINCIPAL.value,
+                Study1Role.TEAMMATE_1.value,
+                Study1Role.TEAMMATE_2.value,
+            },
             Study1Phase.PROXY_MEETING.value: {
                 Study1Role.TEAMMATE_1.value,
                 Study1Role.TEAMMATE_2.value,
@@ -5134,7 +5248,21 @@ class Study1Service:
     def get_review(
         self, session_id: str, identity: dict[str, Any]
     ) -> dict[str, Any]:
-        return self.repository.open_review(session_id, identity)
+        review = self.repository.open_review(session_id, identity)
+        data = self.repository.export_data(session_id)
+        review["decision_list"] = [
+            {
+                "role": item.get("role"),
+                "candidate_id": item.get("candidate_id"),
+                "rationale": item.get("rationale"),
+                "decision_status": item.get("decision_status"),
+                "confidence": item.get("confidence"),
+                "ratings": copy.deepcopy(item.get("ratings") or {}),
+            }
+            for item in data.get("decisions") or []
+            if item.get("decision_kind") == "tentative_individual"
+        ]
+        return review
 
     def log_review_ui_event(
         self,
@@ -5270,6 +5398,7 @@ class Study1Service:
         state = self._readiness_for_snapshot(projected)
         base = {
             "session_id": projected["session_id"],
+            "created_at": projected.get("created_at"),
             "status": projected["status"],
             "phase": projected["phase"],
             "phase_version": projected["phase_version"],
@@ -5344,6 +5473,17 @@ def _registered_task_materials(
                 },
             }
         ]
+    return materials
+
+
+def _merge_registered_task_materials(
+    task: dict[str, Any],
+    custom_materials_by_role: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Keep canonical task facts and append researcher-provided private cards."""
+    materials = _registered_task_materials(task)
+    for role, items in custom_materials_by_role.items():
+        materials.setdefault(role, []).extend(copy.deepcopy(items))
     return materials
 
 

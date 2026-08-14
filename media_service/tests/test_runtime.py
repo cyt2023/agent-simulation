@@ -220,6 +220,30 @@ async def test_handoff_completes_only_after_room_snapshot_satisfies_barrier(repo
 
 
 @pytest.mark.asyncio
+async def test_handoff_completion_is_emitted_without_an_active_proxy_runtime(repository):
+    livekit = FakeLiveKit()
+    livekit.room_snapshot = _handoff_ready_snapshot()
+    coordinator = RuntimeCoordinator(repository, livekit)
+    _mark_humans_ready(repository)
+
+    await coordinator.begin_handoff("session-1", 10)
+
+    completed = [
+        row
+        for row in repository.pending_outbox()
+        if row.event_type == "HANDOFF_COMPLETE"
+    ]
+    assert len(completed) == 1
+    assert completed[0].phase_version == 10
+    assert completed[0].payload["runtime_id"] is None
+    assert completed[0].payload["connected_roles"] == [
+        "principal",
+        "teammate_1",
+        "teammate_2",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_active_runtime_retry_repairs_missing_media_ready_event(repository):
     runtime, _ = repository.get_or_create_runtime(
         runtime_id="proxy-runtime",
@@ -315,6 +339,20 @@ async def test_proxy_end_removes_x_but_preserves_recorder_and_room(repository):
         row for row in repository.pending_outbox() if row.event_type == "MEETING_ENDED"
     ]
     assert len(ended) == 1
+
+
+@pytest.mark.asyncio
+async def test_end_without_an_active_room_still_releases_the_protocol_once(repository):
+    coordinator = RuntimeCoordinator(repository, FakeLiveKit())
+
+    await coordinator.end_current("session-1", 5)
+    await coordinator.end_current("session-1", 5)
+
+    ended = [
+        row for row in repository.pending_outbox() if row.event_type == "MEETING_ENDED"
+    ]
+    assert len(ended) == 1
+    assert ended[0].payload["ended_without_active_runtime"] is True
 
 
 @pytest.mark.asyncio

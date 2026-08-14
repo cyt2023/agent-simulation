@@ -30,9 +30,16 @@ def _wav_file(pcm_s16le: bytes, sample_rate: int = 48000) -> io.BytesIO:
 
 class OpenAIAsrProvider:
     def __init__(
-        self, model: str, api_key: str, *, base_url: str | None = None, client=None
+        self,
+        model: str,
+        api_key: str,
+        *,
+        language: str = "zh",
+        base_url: str | None = None,
+        client=None,
     ):
         self.model = model
+        self.language = language
         self.version = f"openai:{model}"
         self.client = client or _openai_client(api_key, base_url)
 
@@ -40,10 +47,18 @@ class OpenAIAsrProvider:
         pcm = b""
         async for chunk in audio:
             pcm += chunk
+        # Segment timestamps require verbose_json, but the GPT-4o
+        # transcription family accepts only json/text. Keep the richer
+        # response for Whisper while using the compatible response shape for
+        # current OpenAI transcription models.
+        response_format = (
+            "verbose_json" if self.model.casefold().startswith("whisper-") else "json"
+        )
         response = await self.client.audio.transcriptions.create(
             model=self.model,
             file=_wav_file(pcm),
-            response_format="verbose_json",
+            language=self.language,
+            response_format=response_format,
         )
         segments = getattr(response, "segments", None) or []
         if segments:
@@ -84,16 +99,34 @@ class OpenAILanguageModelProvider:
 
 class OpenAITtsProvider:
     def __init__(
-        self, model: str, voice: str, api_key: str, *, base_url: str | None = None
+        self,
+        model: str,
+        voice: str,
+        api_key: str,
+        *,
+        instructions: str | None = None,
+        base_url: str | None = None,
+        client=None,
     ):
         self.model = model
         self.voice = voice
+        self.instructions = instructions
         self.version = f"openai:{model}:{voice}"
-        self.client = _openai_client(api_key, base_url)
+        self.client = client or _openai_client(api_key, base_url)
 
     async def synthesize(self, text: str) -> AsyncIterator[bytes]:
+        request = {
+            "model": self.model,
+            "voice": self.voice,
+            "input": text,
+            "response_format": "pcm",
+        }
+        # The newer speech models support delivery-direction instructions;
+        # legacy tts-1 variants reject this parameter.
+        if self.instructions and not self.model.startswith("tts-1"):
+            request["instructions"] = self.instructions
         async with self.client.audio.speech.with_streaming_response.create(
-            model=self.model, voice=self.voice, input=text, response_format="pcm"
+            **request
         ) as response:
             async for chunk in response.iter_bytes():
                 yield chunk

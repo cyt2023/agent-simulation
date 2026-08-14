@@ -202,7 +202,18 @@ class RuntimeCoordinator:
         await self.livekit.connect_proxy(
             session_id, runtime.runtime_id, phase_version, runtime.room_name
         )
+        if self.lifecycle and hasattr(self.lifecycle, "announce_proxy"):
+            await self.lifecycle.announce_proxy(session_id)
         return self._mark_media_ready(runtime)
+
+    async def start_kickoff(self, session_id: str, phase_version: int):
+        """Start the initial three-human discussion without enabling the Proxy."""
+        return await self._start_human_meeting(
+            session_id,
+            phase_version,
+            room_kind="kickoff",
+            artifact_version=f"kickoff-{phase_version}",
+        )
 
     async def start_sync(self, session_id: str, phase_version: int):
         for previous in self.repository.list_session_runtimes(session_id):
@@ -235,12 +246,27 @@ class RuntimeCoordinator:
                 },
             )
         self._handoff_barriers.pop(session_id, None)
+        return await self._start_human_meeting(
+            session_id,
+            phase_version,
+            room_kind="sync",
+            artifact_version=f"sync-{phase_version}",
+        )
+
+    async def _start_human_meeting(
+        self,
+        session_id: str,
+        phase_version: int,
+        *,
+        room_kind: str,
+        artifact_version: str,
+    ):
         runtime, created = self.repository.get_or_create_runtime(
             runtime_id=str(uuid.uuid4()),
             session_id=session_id,
             phase_version=phase_version,
-            room_kind="sync",
-            room_name=room_name(session_id, "sync", phase_version),
+            room_kind=room_kind,
+            room_name=room_name(session_id, room_kind, phase_version),
             state=RuntimeState.PREPARING,
             runtime_config={"proxy_enabled": False},
         )
@@ -252,7 +278,7 @@ class RuntimeCoordinator:
                 runtime.runtime_id,
                 {},
                 proxy_enabled=False,
-                artifact_version=f"sync-{phase_version}",
+                artifact_version=artifact_version,
             )
         await self.livekit.ensure_room(runtime.room_name)
         await self.livekit.connect_recorder(
@@ -266,6 +292,24 @@ class RuntimeCoordinator:
     async def end_current(self, session_id: str, phase_version: int) -> None:
         runtime = self.repository.active_runtime(session_id)
         if not runtime or runtime.ended_at is not None:
+            # A researcher may intentionally skip or fail to establish the
+            # optional kickoff room. Closing the stage must still produce the
+            # protocol event that releases the completed participant answers.
+            already_ended = any(
+                row.phase_version == phase_version and row.event_type == "MEETING_ENDED"
+                for row in self.repository.list_session_outbox(session_id)
+            )
+            if not already_ended:
+                self.repository.enqueue_event(
+                    session_id,
+                    phase_version,
+                    "MEETING_ENDED",
+                    {
+                        "room_kind": "none",
+                        "runtime_id": None,
+                        "ended_without_active_runtime": True,
+                    },
+                )
             return
         if (
             runtime.room_kind == "proxy"
@@ -400,6 +444,16 @@ class RuntimeCoordinator:
             )
         if not complete:
             return
+        completion_payload = {
+            "runtime_id": barrier.runtime_id,
+            "proxy_disconnected": True,
+            "sync_room_ready": True,
+            "room_name": stable_room,
+            "connected_roles": sorted(snapshot.connected_roles),
+            "can_publish_by_role": snapshot.can_publish_by_role,
+            "principal_joined_at": barrier.principal_joined_at,
+            "proxy_stopped_at": barrier.proxy_stopped_at,
+        }
         if barrier.runtime_id:
             self.repository.finish_runtime_with_event(
                 barrier.runtime_id,
@@ -407,16 +461,17 @@ class RuntimeCoordinator:
                 session_id=session_id,
                 phase_version=barrier.phase_version,
                 event_type="HANDOFF_COMPLETE",
-                payload={
-                    "runtime_id": barrier.runtime_id,
-                    "proxy_disconnected": True,
-                    "sync_room_ready": True,
-                    "room_name": stable_room,
-                    "connected_roles": sorted(snapshot.connected_roles),
-                    "can_publish_by_role": snapshot.can_publish_by_role,
-                    "principal_joined_at": barrier.principal_joined_at,
-                    "proxy_stopped_at": barrier.proxy_stopped_at,
-                },
+                payload=completion_payload,
+            )
+        else:
+            # A prior media failure may have already closed the proxy runtime.
+            # The LiveKit room snapshot is still authoritative for the handoff
+            # barrier, so completing without an active runtime must notify A.
+            self.repository.enqueue_event(
+                session_id,
+                barrier.phase_version,
+                "HANDOFF_COMPLETE",
+                completion_payload,
             )
         self._handoff_barriers.pop(session_id, None)
 

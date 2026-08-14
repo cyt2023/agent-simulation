@@ -7,6 +7,7 @@ const props = defineProps({
   muted: Boolean,
   canJoin: Boolean,
   busy: Boolean,
+  microphoneLocked: Boolean,
   outputDevices: { type: Array, default: () => [] },
   selectedOutputId: { type: String, default: '' },
   outputSupported: { type: Boolean, default: false },
@@ -40,13 +41,13 @@ const emit = defineEmits(['join', 'toggle-mute', 'leave', 'select-output'])
         data-test="toggle-mute"
         class="icon-control"
         type="button"
-        :disabled="busy || connectionState !== 'connected'"
-        :title="muted ? 'Unmute microphone' : 'Mute microphone'"
+        :disabled="busy || connectionState !== 'connected' || microphoneLocked"
+        :title="microphoneLocked ? 'Microphone paused during handoff' : (muted ? 'Unmute microphone' : 'Mute microphone')"
         @click="emit('toggle-mute')"
       >
-        <Mic v-if="muted" :size="20" aria-hidden="true" />
+        <Mic v-if="muted && !microphoneLocked" :size="20" aria-hidden="true" />
         <MicOff v-else :size="20" aria-hidden="true" />
-        <span>{{ muted ? 'Unmute' : 'Mute' }}</span>
+        <span>{{ microphoneLocked ? 'Mic paused' : (muted ? 'Unmute' : 'Mute') }}</span>
       </button>
       <span class="audio-state"><Headphones :size="17" aria-hidden="true" /> Audio only</span>
       <label v-if="outputSupported" class="output-control">
@@ -87,15 +88,15 @@ const emit = defineEmits(['join', 'toggle-mute', 'leave', 'select-output'])
 </template>
 
 <style scoped>
-.meeting-controls { min-height:58px; display:flex; align-items:center; justify-content:center; gap:.75rem; flex-wrap:wrap; padding:.8rem 1rem; border-top:1px solid #354148; background:#121a1e; }
-button { min-height:40px; display:inline-flex; align-items:center; justify-content:center; gap:.45rem; border:0; border-radius:6px; padding:.6rem .85rem; background:#267b73; color:#fff; font:inherit; font-weight:700; cursor:pointer; }
+.meeting-controls { min-height:62px; display:flex; align-items:center; justify-content:center; gap:.75rem; flex-wrap:wrap; padding:.8rem 1rem; border-top:1px solid #e1e7ec; background:#f8fafb; }
+button { min-height:40px; display:inline-flex; align-items:center; justify-content:center; gap:.45rem; border:0; border-radius:7px; padding:.6rem 1rem; background:#176bc0; color:#fff; font:inherit; font-weight:700; cursor:pointer; }
 button:disabled { opacity:.45; cursor:not-allowed; }
-.icon-control { background:#222d32; color:#edf3f4; border:1px solid #4a585e; }
-.leave { color:#ffd8d8; border-color:#7c4b4b; }
-.audio-state,.connection-note { display:inline-flex; align-items:center; gap:.4rem; color:#acbbc1; font-size:.8rem; }
-.output-control { display:flex; align-items:center; gap:.4rem; color:#b8c5ca; }
-.output-control select { max-width:160px; min-height:36px; border:1px solid #4a585e; border-radius:6px; background:#222d32; color:#edf3f4; padding:.35rem .45rem; }
-.output-note { max-width:180px; color:#98a8ae; font-size:.72rem; line-height:1.3; }
+.icon-control { background:#fff; color:#31566f; border:1px solid #c5d0d8; }
+.leave { color:#9a3f3f; border-color:#dfbcbc; }
+.audio-state,.connection-note { display:inline-flex; align-items:center; gap:.4rem; color:#5f727f; font-size:.8rem; }
+.output-control { display:flex; align-items:center; gap:.4rem; color:#5f727f; }
+.output-control select { max-width:160px; min-height:36px; border:1px solid #c5d0d8; border-radius:6px; background:#fff; color:#263746; padding:.35rem .45rem; }
+.output-note { max-width:180px; color:#70818c; font-size:.72rem; line-height:1.3; }
 .output-notice { flex-basis:100%; margin:0; color:#8b4444; font-size:.75rem; text-align:center; }
 .connection-note { margin:0; width:100%; justify-content:center; font-weight:700; }
 .connection-note.failed { color:#ffb9b9; }

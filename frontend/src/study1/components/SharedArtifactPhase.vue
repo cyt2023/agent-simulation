@@ -10,6 +10,7 @@ const props = defineProps({
   busy: Boolean,
   canEdit: { type: Boolean, default: true },
   canConfirm: { type: Boolean, default: true },
+  formative: Boolean,
 })
 const emit = defineEmits(['edit', 'confirm'])
 
@@ -21,6 +22,20 @@ const form = reactive({
   resource_allocation_text: '',
   ranked_actions_text: '',
   implementation_plan: '',
+  confirmed_items_text: '',
+  tentative_items_text: '',
+  unresolved_items_text: '',
+  responsibility_notes: '',
+  destination: '',
+  transport: '',
+  lodging: '',
+  activities_text: '',
+  team_meal: '',
+  total_budget: '',
+  per_person_budget: '',
+  confirmation_owners_text: '',
+  responsibility_assignments_text: '',
+  change_authority: '',
 })
 
 const currentRevision = computed(() => props.artifact?.current_revision || null)
@@ -39,7 +54,31 @@ const canConfirmRevision = computed(() => (
 const canSave = computed(() => {
   if (locked.value || !props.canEdit) return false
   if (isTeamFinal.value) return Boolean(form.candidate_id && form.rationale.trim())
+  if (props.formative) return Boolean(form.destination.trim() && form.transport.trim() && form.lodging.trim() && parseLines(form.activities_text).length >= 2 && form.team_meal.trim())
   return Boolean(form.resource_allocation_text.trim() && form.ranked_actions_text.trim() && form.implementation_plan.trim())
+})
+const missingRequiredFields = computed(() => {
+  if (locked.value || !props.canEdit) return []
+  if (isTeamFinal.value) {
+    return [
+      !form.candidate_id && 'team decision',
+      !form.rationale.trim() && 'shared rationale',
+    ].filter(Boolean)
+  }
+  if (props.formative) {
+    return [
+      !form.destination.trim() && 'destination',
+      !form.transport.trim() && 'transport',
+      !form.lodging.trim() && 'lodging',
+      parseLines(form.activities_text).length < 2 && 'at least two activities (one per line)',
+      !form.team_meal.trim() && 'one team meal',
+    ].filter(Boolean)
+  }
+  return [
+    !form.resource_allocation_text.trim() && 'resource allocation',
+    !form.ranked_actions_text.trim() && 'ranked actions',
+    !form.implementation_plan.trim() && 'implementation plan',
+  ].filter(Boolean)
 })
 
 watch(currentRevision, (revision) => {
@@ -54,6 +93,14 @@ watch(currentRevision, (revision) => {
     .join('\n')
   form.ranked_actions_text = (content.ranked_actions || []).join('\n')
   form.implementation_plan = content.implementation_plan || ''
+  for (const field of ['confirmed_items', 'tentative_items', 'unresolved_items', 'activities']) {
+    form[`${field}_text`] = (content[field] || []).join('\n')
+  }
+  for (const field of ['responsibility_notes', 'destination', 'transport', 'lodging', 'team_meal', 'total_budget', 'per_person_budget', 'change_authority']) {
+    form[field] = content[field] || ''
+  }
+  form.confirmation_owners_text = objectToLines(content.confirmation_owners)
+  form.responsibility_assignments_text = objectToLines(content.responsibility_assignments)
 }, { immediate: true })
 
 watch(candidateOptions, (options) => {
@@ -79,6 +126,14 @@ function confirm() {
 
 function buildContent() {
   if (!isTeamFinal.value) {
+    if (props.formative) return {
+      destination: form.destination.trim(), transport: form.transport.trim(), lodging: form.lodging.trim(),
+      activities: parseLines(form.activities_text), team_meal: form.team_meal.trim(),
+      total_budget: form.total_budget.trim(), per_person_budget: form.per_person_budget.trim(),
+      confirmed_items: parseLines(form.confirmed_items_text), tentative_items: parseLines(form.tentative_items_text),
+      unresolved_items: parseLines(form.unresolved_items_text), confirmation_owners: parseObjectLines(form.confirmation_owners_text),
+      responsibility_assignments: parseObjectLines(form.responsibility_assignments_text), change_authority: form.change_authority.trim(),
+    }
     return {
       resource_allocation: parseResourceAllocation(form.resource_allocation_text),
       ranked_actions: parseLines(form.ranked_actions_text),
@@ -91,6 +146,12 @@ function buildContent() {
     confidence: Number(form.confidence),
     decision_status: form.decision_status,
     ratings: {},
+    ...(props.formative ? {
+      confirmed_items: parseLines(form.confirmed_items_text),
+      tentative_items: parseLines(form.tentative_items_text),
+      unresolved_items: parseLines(form.unresolved_items_text),
+      responsibility_notes: form.responsibility_notes.trim(),
+    } : {}),
   }
 }
 
@@ -108,6 +169,17 @@ function parseResourceAllocation(value) {
   })
 }
 
+function parseObjectLines(value) {
+  return Object.fromEntries(parseLines(value).map(line => {
+    const [key, ...rest] = line.split(':')
+    return [key.trim(), rest.join(':').trim()]
+  }).filter(([key]) => key))
+}
+
+function objectToLines(value) {
+  return Object.entries(value || {}).map(([key, item]) => `${key}: ${item}`).join('\n')
+}
+
 function normalizeCandidate(value) {
   if (value && typeof value === 'object') {
     const id = String(value.candidate_id || value.id || '').trim()
@@ -119,6 +191,12 @@ function normalizeCandidate(value) {
 
 function candidateLabel(id) {
   const cleaned = String(id || '').trim()
+  const known = {
+    nearby_city: 'Nearby city',
+    nature_retreat: 'Nature retreat',
+    culture_weekend: 'Culture-focused weekend',
+  }
+  if (known[cleaned]) return known[cleaned]
   const suffix = cleaned.replace(/^candidate[-_]?/i, '')
   if (suffix && /^[a-z0-9]+$/i.test(suffix)) return `Candidate ${suffix.toUpperCase()}`
   return cleaned || 'Unnamed candidate'
@@ -191,6 +269,28 @@ function roleLabel(role) {
             <option value="settled">Settled</option>
           </select>
         </label>
+        <template v-if="formative">
+          <label>Confirmed items<textarea v-model="form.confirmed_items_text" rows="3" placeholder="One item per line" /></label>
+          <label>Tentative items<textarea v-model="form.tentative_items_text" rows="3" /></label>
+          <label>Unresolved items<textarea v-model="form.unresolved_items_text" rows="3" /></label>
+          <label>Responsibilities and items requiring P confirmation<textarea v-model="form.responsibility_notes" rows="3" /></label>
+        </template>
+      </template>
+
+      <template v-else-if="formative">
+        <label>Destination<input v-model="form.destination"></label>
+        <label>Transport<textarea v-model="form.transport" rows="2" /></label>
+        <label>Lodging<textarea v-model="form.lodging" rows="2" /></label>
+        <label>Activities (at least two; one per line)<textarea v-model="form.activities_text" rows="4" /></label>
+        <label>One team meal<input v-model="form.team_meal"></label>
+        <label>Total budget<input v-model="form.total_budget"></label>
+        <label>Per-person budget<input v-model="form.per_person_budget"></label>
+        <label>Confirmed items<textarea v-model="form.confirmed_items_text" rows="3" /></label>
+        <label>Tentative items<textarea v-model="form.tentative_items_text" rows="3" /></label>
+        <label>Unresolved items<textarea v-model="form.unresolved_items_text" rows="3" /></label>
+        <label>Who confirms what (name: item)<textarea v-model="form.confirmation_owners_text" rows="3" /></label>
+        <label>Responsibilities (name: task)<textarea v-model="form.responsibility_assignments_text" rows="3" /></label>
+        <label>Who may change what later?<textarea v-model="form.change_authority" rows="2" /></label>
       </template>
 
       <template v-else>
@@ -208,6 +308,19 @@ function roleLabel(role) {
         </label>
       </template>
     </fieldset>
+
+    <div v-if="missingRequiredFields.length" class="required-guidance" role="status">
+      <strong>Complete these fields before saving</strong>
+      <span>{{ missingRequiredFields.join(' · ') }}</span>
+    </div>
+    <div v-else-if="!currentRevision" class="required-guidance ready-to-save" role="status">
+      <strong>All required fields are complete</strong>
+      <span>Save this as revision 1, then ask all three people to confirm the same revision.</span>
+    </div>
+    <div v-else-if="canConfirmRevision" class="required-guidance ready-to-confirm" role="status">
+      <strong>This revision is ready for your confirmation</strong>
+      <span>Confirm only after checking that everyone agrees with this exact version.</span>
+    </div>
 
     <div class="actions">
       <button
@@ -248,4 +361,7 @@ output { color:#245f8e; font-weight:800; }
 .unavailable { padding:.75rem .9rem; border-radius:8px; background:#f1f4f6; color:#5d6b75; }
 .artifact-fields { margin:0; padding:0; border:0; }
 .muted { color:#667482; }
+.required-guidance { display:grid; gap:.25rem; padding:.8rem 1rem; border:1px solid #e1bd72; border-radius:8px; background:#fff8e7; color:#674b13; }
+.required-guidance span { font-size:.82rem; }
+.ready-to-save,.ready-to-confirm { border-color:#8dc4a5; background:#edf8f2; color:#235e40; }
 </style>

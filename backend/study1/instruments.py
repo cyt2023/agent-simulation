@@ -15,10 +15,12 @@ class InstrumentValidationError(ValueError):
 
 
 CATALOG_PATH = Path(__file__).with_name("instrument_definitions") / "study1-v2.json"
+FORMATIVE_CATALOG_PATH = Path(__file__).with_name("instrument_definitions") / "resync-formative-v1.json"
 
 
-def load_instrument_catalog() -> dict[str, Any]:
-    value = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+def load_instrument_catalog(*, formative: bool = False) -> dict[str, Any]:
+    path = FORMATIVE_CATALOG_PATH if formative else CATALOG_PATH
+    value = json.loads(path.read_text(encoding="utf-8"))
     canonical = json.dumps(value["instruments"], sort_keys=True, separators=(",", ":"))
     value["checksum"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return value

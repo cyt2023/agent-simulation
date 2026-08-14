@@ -17,6 +17,11 @@ def test_paused_session_rejects_runtime_operations():
         assert error.value.code == "SESSION_PAUSED"
 
 
+@pytest.mark.parametrize("role", ("principal", "teammate_1", "teammate_2"))
+def test_setup_waiting_session_allows_participant_consent_submission(role):
+    authorize_action({"status": "waiting", "phase": "SETUP"}, "submit", role)
+
+
 def test_material_read_is_phase_and_role_gated():
     session = {"status": "running", "phase": "PROXY_CONFIGURATION"}
     authorize_action(session, "material_read", "principal")

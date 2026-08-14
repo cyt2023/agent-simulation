@@ -12,7 +12,7 @@ const TEAMMATE_BRIDGE_PHASES = new Set([
   'REVIEW',
   'COMPREHENSION_MEASUREMENT',
 ])
-const AUDIO_PHASES = new Set(['PROXY_MEETING', 'HANDOFF', 'SYNC_MEETING'])
+const AUDIO_PHASES = new Set(['PRE_VOTE', 'PROXY_MEETING', 'HANDOFF', 'SYNC_MEETING'])
 const RECONNECT_WINDOW_MS = 30_000
 
 export function useStableAudioSession(options = {}) {
@@ -255,10 +255,17 @@ export function useStableAudioSession(options = {}) {
         await releaseRoom(target)
         return false
       }
-      await target.localParticipant.setMicrophoneEnabled(
-        !muted.value,
-        { deviceId: requested.deviceId },
-      )
+      // HANDOFF access is intentionally subscribe-only. Connecting must not
+      // attempt to publish a microphone track until the authoritative phase
+      // advances to SYNC_MEETING and B grants speaking rights.
+      if (requested.phase === 'HANDOFF') {
+        await target.localParticipant.setMicrophoneEnabled(false)
+      } else {
+        await target.localParticipant.setMicrophoneEnabled(
+          !muted.value,
+          { deviceId: requested.deviceId },
+        )
+      }
       roomName.value = access.room_name || ''
       connectionState.value = 'connected'
       syncParticipants()
@@ -304,6 +311,10 @@ export function useStableAudioSession(options = {}) {
 
   async function toggleMute() {
     if (!room || connectionState.value !== 'connected') return false
+    if (currentContext.value?.phase === 'HANDOFF') {
+      error.value = 'The microphone stays paused during handoff and will be available in the team meeting.'
+      return false
+    }
     const nextMuted = !muted.value
     try {
       await room.localParticipant.setMicrophoneEnabled(

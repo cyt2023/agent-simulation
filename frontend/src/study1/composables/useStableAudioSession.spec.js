@@ -109,11 +109,30 @@ describe('useStableAudioSession', () => {
       role: 'teammate_1', deviceId: 'mic-1',
     })
 
+    expect(roomInstances[0].localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(false)
+
     await session.syncAuthoritativePhase('SYNC_MEETING', 11, 'teammate_1')
 
     expect(roomInstances).toHaveLength(1)
     expect(roomInstances[0].connect).toHaveBeenCalledOnce()
     expect(roomInstances[0].disconnect).not.toHaveBeenCalled()
+    expect(session.connectionState.value).toBe('connected')
+    expect(roomInstances[0].localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(
+      true,
+      { deviceId: 'mic-1' },
+    )
+  })
+
+  it('does not attempt to publish when joining a subscribe-only handoff room', async () => {
+    const session = createSession()
+
+    expect(await session.connect({
+      sessionId: 'session-1', phase: 'HANDOFF', phaseVersion: 10,
+      role: 'teammate_2', deviceId: 'mic-1',
+    })).toBe(true)
+
+    expect(roomInstances[0].localParticipant.setMicrophoneEnabled).toHaveBeenCalledOnce()
+    expect(roomInstances[0].localParticipant.setMicrophoneEnabled).toHaveBeenCalledWith(false)
     expect(session.connectionState.value).toBe('connected')
   })
 

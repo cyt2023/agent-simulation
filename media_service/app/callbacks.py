@@ -46,10 +46,16 @@ class CallbackClient:
                     headers={"X-Study1-Internal-Key": self.internal_key},
                     json=envelope,
                 )
-                if response.status_code == 409:
+                # A 4xx response means A has permanently rejected this exact
+                # callback (for example, an old session is already several
+                # phases ahead). Retrying an immutable outbox message cannot
+                # make it valid and previously caused a tight retry loop after
+                # service restarts. Keep transient 5xx/network failures queued.
+                if 400 <= response.status_code < 500:
                     self.repository.mark_outbox_discarded(
                         message.event_id,
-                        f"Stale callback discarded after HTTP 409: {response.text}",
+                        "Permanent callback rejection discarded after "
+                        f"HTTP {response.status_code}: {response.text}",
                     )
                     return False
                 response.raise_for_status()

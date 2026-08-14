@@ -13,6 +13,7 @@ from .base import (
 from .mock import MockAsrProvider, MockLanguageModelProvider, MockTtsProvider
 from .openai import OpenAIAsrProvider, OpenAILanguageModelProvider, OpenAITtsProvider
 from .openai_realtime import OpenAIRealtimeAsrProvider
+from .openai_speech_realtime import OpenAIRealtimeSpeechProvider
 
 
 class ProviderCapabilityError(ValueError):
@@ -25,6 +26,7 @@ class ProviderBundle:
     llm: LanguageModelProvider
     tts: StreamingTtsProvider
     capabilities: ProviderCapabilities
+    realtime_speech: OpenAIRealtimeSpeechProvider | None = None
 
 
 def create_providers(settings: Settings) -> ProviderBundle:
@@ -44,6 +46,7 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
                 streaming_tts=True,
                 batch_asr=False,
             ),
+            None,
         )
     if provider == "openai":
         if not settings.openai_api_key:
@@ -59,6 +62,7 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
             else OpenAIAsrProvider(
                 settings.openai_asr_model,
                 settings.openai_api_key,
+                language=settings.openai_asr_language,
                 base_url=openai_base_url,
             )
         )
@@ -73,6 +77,7 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
                 settings.openai_tts_model,
                 settings.openai_tts_voice,
                 settings.openai_api_key,
+                instructions=settings.openai_tts_instructions,
                 base_url=openai_base_url,
             ),
             ProviderCapabilities(
@@ -80,6 +85,17 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
                 streaming_llm=False,
                 streaming_tts=True,
                 batch_asr=not formal,
+            ),
+            (
+                OpenAIRealtimeSpeechProvider(
+                    settings.openai_realtime_model,
+                    settings.openai_api_key,
+                    voice=settings.openai_realtime_voice,
+                    transcription_model=settings.openai_realtime_transcription_model,
+                    language=settings.openai_asr_language,
+                )
+                if settings.openai_realtime_enabled
+                else None
             ),
         )
     if provider == "azure":
@@ -110,5 +126,6 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
                 streaming_tts=True,
                 batch_asr=True,
             ),
+            None,
         )
     raise ValueError(f"Unsupported MEDIA_PROVIDER: {settings.media_provider}")

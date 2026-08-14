@@ -23,13 +23,17 @@ class SummaryResult:
 
 
 NEUTRAL_SUMMARY_PROMPT = """You create a factual meeting record from the supplied transcript only.
+Write every text field in the language used by the meeting transcript. Use natural Simplified
+Chinese for a Chinese meeting and English for an English meeting.
 Return exactly one JSON object with five arrays:
 {"sections":{"discussion_overview":[],"information_and_reasons":[],"positions_and_disagreements":[],
 "tentative_outcome_and_status":[],"open_questions_and_next_steps":[]}}.
 Every array item is shaped as {"text":"...","segment_ids":["..."]}.
 Each item must stay factual and closely grounded in its cited final transcript segments. Do not put
 speaker labels in text because the server adds attribution. Cite every claim with one or more
-supplied segment_ids. Do not recommend, rank, persuade, address the reader, infer motives, declare
+supplied segment_ids. Every item must cite segments from exactly one speaker; create separate items
+when different speakers make similar or opposing statements. Do not recommend, rank, persuade,
+address the reader, infer motives, declare
 a final decision, or introduce facts absent from the cited segments. When speakers use normative
 language, report it descriptively as a proposal, concern, or disagreement without repeating words
 such as should, must, best, or final. Omit a claim when evidence is incomplete."""
@@ -65,6 +69,24 @@ _PROHIBITED_PATTERNS = tuple(
         "(?:\u7efc\u5408\u6765\u770b|\u56e0\u6b64|\u6240\u4ee5|\u7ed3\u8bba\u662f).*(?:\u9009\u62e9|\u91c7\u7eb3|\u91c7\u7528|\u51b3\u5b9a|\u7b54\u6848)",
     )
 )
+
+_CHINESE_FINAL_OUTCOME_PATTERN = "\u6700\u7ec8(?:\u51b3\u5b9a|\u9009\u62e9|\u7b54\u6848)"
+
+
+def _is_negated_chinese_final_outcome(text: str, match: re.Match[str]) -> bool:
+    """Allow factual statements that explicitly say no final outcome exists."""
+    prefix = text[max(0, match.start() - 12) : match.start()]
+    suffix = text[match.end() : match.end() + 8]
+    negated_before = re.search(
+        r"(?:\u5c1a\u672a|\u5e76\u672a|\u8fd8\u672a|\u6ca1\u6709|\u5c1a\u65e0|\u6682\u65e0|\u4e0d\u4f1a|\u4e0d\u80fd|\u4e0d\u5f97|\u672a)"
+        r"(?:\u80fd|\u66fe|\u4f5c\u51fa|\u505a\u51fa|\u5f62\u6210|\u8fbe\u6210)?[^\uff0c\u3002\uff1b\uff01\uff1f]{0,8}$",
+        prefix,
+    )
+    negated_after = re.match(
+        r"(?:\u5c1a\u672a|\u5e76\u672a|\u8fd8\u672a|\u672a)(?:\u80fd|\u5f62\u6210|\u4f5c\u51fa|\u505a\u51fa|\u8fbe\u6210)?",
+        suffix,
+    )
+    return bool(negated_before or negated_after)
 
 _GROUNDING_STOPWORDS = {
     "a",
@@ -115,10 +137,18 @@ def _speaker_label(speaker: str) -> str:
 
 
 def validate_neutral_language(text: str, *, surface: str) -> None:
-    violation = next(
-        (pattern.pattern for pattern in _PROHIBITED_PATTERNS if pattern.search(text)),
-        None,
-    )
+    violation = None
+    for pattern in _PROHIBITED_PATTERNS:
+        matches = list(pattern.finditer(text))
+        if pattern.pattern == _CHINESE_FINAL_OUTCOME_PATTERN:
+            matches = [
+                match
+                for match in matches
+                if not _is_negated_chinese_final_outcome(text, match)
+            ]
+        if matches:
+            violation = pattern.pattern
+            break
     if violation:
         raise NeutralityError(
             f"{surface} failed neutral-language validation: {violation}"
@@ -205,6 +235,11 @@ class SummaryService:
                     raise NeutralityError(
                         f"Summary cites unknown transcript segment: {unknown[0]}"
                     )
+                cited_speakers = {by_id[segment_id].speaker for segment_id in segment_ids}
+                if len(cited_speakers) != 1:
+                    raise NeutralityError(
+                        "Summary item must cite exactly one speaker; split mixed attribution"
+                    )
                 evidence = " ".join(by_id[segment_id].text for segment_id in segment_ids)
                 terms = _grounding_terms(text)
                 evidence_terms = _grounding_terms(evidence)
@@ -212,9 +247,7 @@ class SummaryService:
                     raise NeutralityError(
                         "Summary contains facts not grounded in its cited transcript segments"
                     )
-                speakers = "/".join(
-                    sorted({_speaker_label(by_id[segment_id].speaker) for segment_id in segment_ids})
-                )
+                speakers = _speaker_label(next(iter(cited_speakers)))
                 citations = ",".join(f"segment:{segment_id}" for segment_id in segment_ids)
                 rendered.append(f"- {speakers} stated: {text} [{citations}]")
             body = "\n".join(rendered) or "No transcript-supported content."

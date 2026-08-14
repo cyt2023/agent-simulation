@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
 
+import requests
+
 from flask import Blueprint, Response, g, jsonify, request, send_file
 
 from .models import HUMAN_ROLES, Study1Role
@@ -23,6 +25,7 @@ from .services import (
     Study1Service,
     Study1ServiceError,
 )
+from .proxy_test import exchange_realtime_sdp, save_proxy_test_transcript
 
 study1_bp = Blueprint("study1", __name__)
 _service_override: Study1Service | None = None
@@ -60,6 +63,41 @@ def researcher_login():
         ), 200
     except AuthenticationError as error:
         return jsonify({"error": error.code, "message": str(error)}), error.status
+
+
+@study1_bp.post("/api/study1/proxy-test/realtime-call")
+@require_study1_auth([Study1Role.RESEARCHER], session_argument=None)
+def create_proxy_test_realtime_call():
+    sdp = request.get_data(as_text=True)
+    if not sdp.strip():
+        return jsonify({"error": "SDP_REQUIRED", "message": "Expected an SDP offer"}), 400
+    try:
+        upstream = exchange_realtime_sdp(
+            sdp, request.headers.get("X-Study1-Language", "zh-CN")
+        )
+    except (RuntimeError, requests.RequestException) as error:
+        return jsonify({"error": "REALTIME_CONNECTION_FAILED", "message": str(error)}), 502
+    if upstream.status_code >= 400:
+        return (
+            jsonify(
+                {
+                    "error": "REALTIME_CONNECTION_FAILED",
+                    "message": upstream.text or upstream.reason,
+                    "upstream_status": upstream.status_code,
+                }
+            ),
+            502,
+        )
+    return Response(upstream.text, status=200, mimetype="application/sdp")
+
+
+@study1_bp.post("/api/study1/proxy-test/transcripts")
+@require_study1_auth([Study1Role.RESEARCHER], session_argument=None)
+def persist_proxy_test_transcript():
+    try:
+        return jsonify(save_proxy_test_transcript(request.get_json(silent=True) or {})), 201
+    except OSError as error:
+        return jsonify({"error": "PROXY_TEST_SAVE_FAILED", "message": str(error)}), 500
 
 
 @study1_bp.post("/api/study1/task-definitions")
@@ -509,6 +547,42 @@ def create_study1_incident(session_id: str):
         return _service_error(error)
 
 
+@study1_bp.get("/api/study1/sessions/<session_id>/interventions")
+@require_study1_auth([Study1Role.TEAMMATE_1, Study1Role.TEAMMATE_2, Study1Role.RESEARCHER])
+def list_study1_interventions(session_id: str):
+    try:
+        items = get_service().list_protocol_interventions(
+            session_id, g.study1_identity.as_actor()
+        )
+        return jsonify({"interventions": [_json_domain_record(item) for item in items]}), 200
+    except Study1ServiceError as error:
+        return _service_error(error)
+
+
+@study1_bp.post("/api/study1/sessions/<session_id>/interventions")
+@require_study1_auth([Study1Role.RESEARCHER])
+def create_study1_intervention(session_id: str):
+    try:
+        data = request.get_json(silent=True) or {}
+        item = get_service().create_protocol_intervention(
+            session_id,
+            g.study1_identity.as_actor(),
+            str(data.get("intervention_type") or ""),
+            str(data.get("content") or ""),
+            data.get("audience"),
+        )
+        payload = {"session_id": session_id, **_json_domain_record(item)}
+        try:
+            from websocket.handlers import get_socketio
+
+            get_socketio().emit("study1_intervention_created", payload, room=session_id)
+        except (RuntimeError, ImportError):
+            pass
+        return jsonify(payload), 201
+    except Study1ServiceError as error:
+        return _service_error(error)
+
+
 @study1_bp.post("/api/study1/sessions/<session_id>/clone")
 @require_study1_auth([Study1Role.RESEARCHER])
 def clone_study1_session(session_id: str):
@@ -784,6 +858,7 @@ def complete_study1_mock_media(session_id: str):
         if not snapshot:
             raise Study1ServiceError("SESSION_NOT_FOUND", "Session not found", 404)
         event_by_phase = {
+            "PRE_VOTE": "MEETING_ENDED",
             "PROXY_MEETING": "MEETING_ENDED",
             "HANDOFF": "HANDOFF_COMPLETE",
             "SYNC_MEETING": "MEETING_ENDED",

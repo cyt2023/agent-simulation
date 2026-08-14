@@ -28,8 +28,23 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     openai_llm_model: str = "gpt-4o-mini"
     openai_asr_model: str = "whisper-1"
+    openai_asr_language: str = "zh"
     openai_tts_model: str = "tts-1"
     openai_tts_voice: str = "alloy"
+    openai_realtime_enabled: bool = True
+    openai_realtime_model: str = "gpt-realtime-2.1"
+    openai_realtime_voice: str = "marin"
+    openai_realtime_transcription_model: str = "gpt-4o-transcribe"
+    formal_vad_threshold: int = Field(default=350, ge=50, le=5000)
+    formal_vad_min_speech_ms: int = Field(default=450, ge=100, le=3000)
+    formal_vad_end_silence_ms: int = Field(default=1200, ge=300, le=5000)
+    openai_tts_instructions: str = (
+        "Speak like a calm, natural participant in a small team meeting. "
+        "Use a warm conversational tone, varied but subtle intonation, short pauses, "
+        "and a moderate pace. Match the language of the text exactly. For Chinese, "
+        "speak natural standard Mandarin with conversational phrasing. Do not sound "
+        "like an announcer or read a script."
+    )
     azure_openai_endpoint: str | None = None
     azure_openai_api_key: str | None = None
     azure_openai_deployment: str = "gpt-4o"

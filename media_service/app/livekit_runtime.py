@@ -39,6 +39,7 @@ class LiveKitRoomRuntime:
         self._sources: dict[str, rtc.AudioSource] = {}
         self._playbacks: dict[str, ProxyPlaybackController] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._consuming_tracks: set[tuple[str, str]] = set()
         self._connect_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def ensure_room(self, room_name: str) -> None:
@@ -136,20 +137,19 @@ class LiveKitRoomRuntime:
         room = rtc.Room()
 
         @room.on("track_subscribed")
-        def on_track_subscribed(track, _publication, participant):
+        def on_track_subscribed(track, publication, participant):
             if (
                 not subscribe_audio
                 or track.kind != rtc.TrackKind.KIND_AUDIO
                 or not self.audio_consumer
             ):
                 return
-            task = asyncio.create_task(
-                self._consume_track(
-                    session_id, participant.name or participant.identity, track
-                )
+            self._start_consuming_track(
+                session_id,
+                participant.name or participant.identity,
+                track,
+                publication,
             )
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
 
         @room.on("participant_connected")
         def on_participant_connected(participant):
@@ -187,6 +187,21 @@ class LiveKitRoomRuntime:
                     await self._emit_connection(
                         session_id, room_name, participant, "connected"
                     )
+                    # When B reconnects while people are already in the room,
+                    # LiveKit may have subscribed their tracks before the event
+                    # handler was installed. Attach those existing tracks here
+                    # so a service restart cannot leave the proxy deaf.
+                    for publication in getattr(
+                        participant, "track_publications", {}
+                    ).values():
+                        track = getattr(publication, "track", None)
+                        if track is not None and track.kind == rtc.TrackKind.KIND_AUDIO:
+                            self._start_consuming_track(
+                                session_id,
+                                participant.name or participant.identity,
+                                track,
+                                publication,
+                            )
             if publish_proxy:
                 source = rtc.AudioSource(24000, 1)
                 track = rtc.LocalAudioTrack.create_audio_track("proxy", source)
@@ -239,6 +254,33 @@ class LiveKitRoomRuntime:
         assert self.audio_consumer is not None
         async for event in rtc.AudioStream(track, sample_rate=48000, num_channels=1):
             await self.audio_consumer(session_id, identity, event.frame)
+
+    def _start_consuming_track(
+        self,
+        session_id: str,
+        identity: str,
+        track: rtc.Track,
+        publication,
+    ) -> None:
+        if not self.audio_consumer:
+            return
+        track_id = str(
+            getattr(publication, "sid", None)
+            or getattr(track, "sid", None)
+            or id(track)
+        )
+        key = (session_id, track_id)
+        if key in self._consuming_tracks:
+            return
+        self._consuming_tracks.add(key)
+        task = asyncio.create_task(self._consume_track(session_id, identity, track))
+        self._tasks.add(task)
+
+        def completed(done_task: asyncio.Task) -> None:
+            self._tasks.discard(done_task)
+            self._consuming_tracks.discard(key)
+
+        task.add_done_callback(completed)
 
     def _playback(self, session_id: str) -> ProxyPlaybackController:
         playback = self._playbacks.get(session_id)

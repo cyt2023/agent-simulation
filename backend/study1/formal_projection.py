@@ -131,7 +131,9 @@ def project_formal_completion(
             if media_type == "HANDOFF_COMPLETE":
                 completion["handoff_complete"] = True
             elif media_type == "MEETING_ENDED":
-                if event.get("phase") == Study1Phase.PROXY_MEETING.value:
+                if event.get("phase") == Study1Phase.PRE_VOTE.value:
+                    completion["kickoff_meeting_ended"] = True
+                elif event.get("phase") == Study1Phase.PROXY_MEETING.value:
                     completion["proxy_meeting_ended"] = True
                 elif event.get("phase") == Study1Phase.SYNC_MEETING.value:
                     completion["sync_meeting_ended"] = True
@@ -218,6 +220,11 @@ def formal_readiness(session: Mapping[str, Any]) -> dict[str, Any]:
             for role in HUMAN_ROLES
             if not completion.get(f"pre_individual:{role.value}")
         )
+        if (
+            session.get("task_definition_id") == "resync-weekend-trip"
+            and not completion.get("kickoff_meeting_ended")
+        ):
+            missing.append("kickoff_meeting_ended")
     elif target is Study1Phase.PROXY_MEETING:
         for key in (
             "proxy_config:principal",

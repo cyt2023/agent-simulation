@@ -165,15 +165,35 @@ class SummaryAttemptService:
             reason=reason,
         )
         try:
-            raw = (
-                await self.llm.complete(
-                    system_prompt=NEUTRAL_SUMMARY_PROMPT,
-                    input_text=input_text,
-                )
-            ).strip()
-            content = SummaryService._validate_and_render(
-                raw, _segments_from_input(input_text)
-            )
+            segments = _segments_from_input(input_text)
+            valid_ids = [segment.segment_id for segment in segments]
+            last_error: Exception | None = None
+            content = ""
+            for retry_index in range(3):
+                prompt = NEUTRAL_SUMMARY_PROMPT
+                if retry_index:
+                    prompt += (
+                        "\nYour previous output failed validation with this error: "
+                        f"{last_error}. Correct that exact problem. Use only exact segment_id "
+                        "strings from the supplied JSON. Never use timestamps, indexes, or invented "
+                        "identifiers. Each item must cite segments from one speaker only; split "
+                        "different speakers into separate items. When uncertain, omit the item. "
+                        f"Valid segment_ids are: {json.dumps(valid_ids)}"
+                    )
+                raw = (
+                    await self.llm.complete(
+                        system_prompt=prompt,
+                        input_text=input_text,
+                    )
+                ).strip()
+                try:
+                    content = SummaryService._validate_and_render(raw, segments)
+                    last_error = None
+                    break
+                except Exception as error:
+                    last_error = error
+            if last_error is not None:
+                raise last_error
         except Exception as error:
             return self.repository.finish_summary_attempt(
                 attempt.attempt_id,

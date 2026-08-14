@@ -129,6 +129,21 @@ def test_start_proxy_context_is_built_by_a(token_manager):
     assert [item["title"] for item in context["materials"]] == ["P evidence"]
     assert "private T1 fact" not in str(context)
     assert "injected T1 secret" not in str(context)
+    assert context["interface_language"] == "en"
+
+
+def test_start_proxy_context_preserves_supported_interface_language(token_manager):
+    service, gateway, session_id, _principal = _service_with_proxy_data(token_manager)
+
+    service.issue_media_command(
+        session_id,
+        RESEARCHER,
+        "START_PROXY_MEETING",
+        payload={"interface_language": "zh-CN"},
+    )
+
+    context = gateway.commands[0]["payload"]["authorized_context"]
+    assert context["interface_language"] == "zh-CN"
 
 
 def test_proxy_config_requires_explicit_authorization_of_principal_materials(token_manager):
@@ -250,6 +265,44 @@ def test_teammate_access_uses_authoritative_phase_and_role(token_manager):
             "phase_version": 5,
             "role": "teammate_1",
             "participant_id": teammate["participant_id"],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        Study1Role.PRINCIPAL.value,
+        Study1Role.TEAMMATE_1.value,
+        Study1Role.TEAMMATE_2.value,
+    ],
+)
+def test_all_human_roles_can_join_pre_vote_kickoff(token_manager, role):
+    gateway = CapturingGateway()
+    repository = InMemoryStudy1Repository()
+    service = Study1Service(repository, token_manager, gateway)
+    created = service.create_session("pre-vote-audio")
+    session_id = created["session"]["session_id"]
+    repository.sessions[session_id]["phase"] = Study1Phase.PRE_VOTE.value
+    repository.sessions[session_id]["phase_version"] = 3
+    participant = next(
+        item
+        for item in repository.sessions[session_id]["participants"]
+        if item["role"] == role
+    )
+
+    result = service.issue_media_access(
+        session_id, {**participant, "session_id": session_id}
+    )
+
+    assert result["token"] == "rtc-token"
+    assert gateway.access_requests == [
+        {
+            "session_id": session_id,
+            "phase": "PRE_VOTE",
+            "phase_version": 3,
+            "role": role,
+            "participant_id": participant["participant_id"],
         }
     ]
 

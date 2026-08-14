@@ -1,4 +1,5 @@
 const START_COMMANDS = Object.freeze({
+  PRE_VOTE: 'START_KICKOFF_MEETING',
   PROXY_MEETING: 'START_PROXY_MEETING',
   HANDOFF: 'BEGIN_HANDOFF',
   SYNC_MEETING: 'START_SYNC_MEETING',
@@ -9,7 +10,7 @@ export function startCommandForPhase(phase) {
 }
 
 export function canEndMeeting(phase) {
-  return phase === 'PROXY_MEETING' || phase === 'SYNC_MEETING'
+  return phase === 'PRE_VOTE' || phase === 'PROXY_MEETING' || phase === 'SYNC_MEETING'
 }
 
 export function buildSummaryRetryPayload(reason, mediaStatus) {

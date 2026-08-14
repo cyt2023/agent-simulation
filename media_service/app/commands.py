@@ -10,6 +10,7 @@ from .schemas import CommandAcceptance, CommandEnvelope, MediaCommand, RuntimeSt
 
 
 _INITIAL_STATE = {
+    MediaCommand.START_KICKOFF_MEETING: RuntimeState.PREPARING,
     MediaCommand.START_PROXY_MEETING: RuntimeState.PREPARING,
     MediaCommand.END_CURRENT_MEETING: RuntimeState.ENDING,
     MediaCommand.BEGIN_HANDOFF: RuntimeState.HANDING_OFF,
@@ -21,6 +22,15 @@ _INITIAL_STATE = {
 
 
 def semantic_key(command: CommandEnvelope) -> str:
+    # Ending a meeting is a repeatable researcher action within one phase. An
+    # early click can happen before the room starts, followed by a valid click
+    # after it becomes active. A phase-level key would replay the first result
+    # forever. The command id still deduplicates transport retries of one click.
+    if command.command is MediaCommand.END_CURRENT_MEETING:
+        return (
+            f"{command.session_id}:{command.phase_version}:"
+            f"{command.command.value}:{command.command_id}"
+        )
     if command.command is MediaCommand.START_PROXY_MEETING:
         context = command.payload.get("authorized_context")
         if (
@@ -56,6 +66,7 @@ def semantic_key(command: CommandEnvelope) -> str:
 
 
 class RuntimeCommands(Protocol):
+    async def start_kickoff(self, session_id: str, phase_version: int): ...
     async def start_proxy(self, session_id: str, phase_version: int, config: dict): ...
     async def start_sync(self, session_id: str, phase_version: int): ...
     async def begin_handoff(self, session_id: str, phase_version: int): ...
@@ -116,7 +127,11 @@ class CommandService:
     async def dispatch(self, envelope: CommandEnvelope) -> None:
         if not self.runtime:
             return
-        if envelope.command is MediaCommand.START_PROXY_MEETING:
+        if envelope.command is MediaCommand.START_KICKOFF_MEETING:
+            await self.runtime.start_kickoff(
+                envelope.session_id, envelope.phase_version
+            )
+        elif envelope.command is MediaCommand.START_PROXY_MEETING:
             context = envelope.payload.get("authorized_context")
             if not isinstance(context, dict):
                 raise ValueError("START_PROXY_MEETING requires authorized_context")

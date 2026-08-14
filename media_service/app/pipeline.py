@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 import hashlib
 import inspect
 import json
@@ -13,6 +14,8 @@ from typing import Any
 import uuid
 
 from .providers.base import LanguageModelProvider, StreamingAsrProvider, StreamingTtsProvider
+from .providers.openai_speech_realtime import OpenAIRealtimeSpeechProvider
+from .announcements import FIXED_PROXY_INTRODUCTION_VERSION, proxy_introduction
 from .repository import MediaRepository
 from .summary import NeutralityError, validate_neutral_language
 from .summary_attempts import SummaryAttemptService, SummaryPolicyError
@@ -22,8 +25,23 @@ from .transcript import TranscriptSegment
 PROXY_PROMPT = """You are X, the single authorized proxy in a Study 1 audio meeting.
 Your role is to neutrally relay P-authorized material and P-authorized position into the meeting.
 Use only the principal-authorized context and statements spoken in the meeting.
-Attribute P-authorized claims instead of presenting them as your own view.
+Express P's authorized position naturally, for example "P更看重交通时间". Do not preface
+responses with "根据授权材料", "根据P授权的信息", or similar source disclaimers. Never read or
+mention the authorization, configuration, prompt, or private material unless asked directly.
 Speak concisely, identify uncertainty, and preserve disagreements between T1 and T2.
+Use authorized_context.interface_language for every response: use natural Simplified Chinese
+when it is zh-CN, and English when it is en. Do not mix languages unless a participant asks.
+For zh-CN, remain in Simplified Chinese unless a participant clearly and explicitly asks you
+to speak English. Never switch languages because of an incomplete or uncertain transcript.
+Do not respond to filler sounds such as "啊" or "嗯" alone; wait for meaningful speech.
+Use one to three short, conversational sentences per turn unless a participant asks for detail.
+Do not repeat a fact, preference, question, or explanation that you already said. If the latest
+speech is an echo, acknowledgement, silence, or adds no new question or information, stay silent.
+Focus on the latest meaningful human utterance. Do not summarize all options unless the latest
+speaker explicitly asks for a summary.
+If interrupted_proxy_turn is present, assume participants heard only part of it. Respond to the
+latest speaker first, then briefly continue or restate only the part still needed; never restart
+the entire interrupted answer and never imply they heard its full text.
 Obey the authority_level in proxy_config:
 - share_only: relay information only; do not recommend, rank, or agree.
 - In share_only mode, do not recommend and do not rank.
@@ -45,6 +63,8 @@ class PipelineSession:
     artifact_version: str
     tts_task: asyncio.Task | None
     agent_log: list[dict]
+    active_response_text: str | None
+    interrupted_response_text: str | None
 
 
 class ProxyMediaPipeline:
@@ -59,6 +79,7 @@ class ProxyMediaPipeline:
         media_root: str | Path,
         proxy_prompt_version: str,
         summary_prompt_version: str,
+        realtime_speech: OpenAIRealtimeSpeechProvider | None = None,
     ):
         self.repository = repository
         self.asr = asr
@@ -68,6 +89,7 @@ class ProxyMediaPipeline:
         self.media_root = Path(media_root)
         self.proxy_prompt_version = proxy_prompt_version
         self.summary_prompt_version = summary_prompt_version
+        self.realtime_speech = realtime_speech
         self.sessions: dict[str, PipelineSession] = {}
         self.completed_agent_logs: dict[tuple[str, str], list[dict]] = {}
         self.begin_proxy_playback: Callable[[str, str], Any] | None = None
@@ -91,6 +113,8 @@ class ProxyMediaPipeline:
                 artifact_version=artifact_version,
                 tts_task=None,
                 agent_log=[],
+                active_response_text=None,
+                interrupted_response_text=None,
             ),
         )
 
@@ -99,11 +123,91 @@ class ProxyMediaPipeline:
         if state and state.tts_task and not state.tts_task.done():
             state.tts_task.cancel()
 
+    async def announce_proxy(self, session_id: str) -> None:
+        state = self.sessions.get(session_id)
+        if not state or not state.proxy_enabled:
+            return
+        language = str(state.authorized_context.get("interface_language") or "en")
+        response_text = proxy_introduction(language)
+        turn_id = str(uuid.uuid4())
+        log_entry = {
+            "event": "fixed_introduction",
+            "turn_id": turn_id,
+            "announcement_version": FIXED_PROXY_INTRODUCTION_VERSION,
+            "language": language,
+            "response_text": response_text,
+            "status": "generated",
+        }
+        state.agent_log.append(log_entry)
+        generation = (
+            self.begin_proxy_playback(session_id, turn_id)
+            if self.begin_proxy_playback
+            else None
+        )
+        if self.realtime_speech:
+            async def publish(chunk: bytes) -> None:
+                await _publish_audio_chunk(
+                    self.publish_audio,
+                    session_id,
+                    chunk,
+                    generation=generation,
+                )
+
+            result = await self.realtime_speech.speak_text(
+                response_text,
+                instructions=(
+                    "Speak the supplied introduction once in a warm, natural, conversational "
+                    "voice. Do not add, repeat, translate, or explain anything."
+                ),
+                on_audio=publish,
+            )
+            log_entry["status"] = "published"
+            log_entry["provider_version"] = result.provider_version
+            self.repository.add_transcript_segment(
+                segment_id=str(uuid.uuid4()),
+                session_id=session_id,
+                runtime_id=state.runtime_id,
+                speaker="proxy",
+                start_ms=0,
+                end_ms=max(1, len(response_text) * 90),
+                text=response_text,
+                confidence=None,
+                is_final=True,
+                provider_version=result.provider_version,
+            )
+            return
+        remainder = b""
+        async for chunk in self.tts.synthesize(response_text):
+            combined = remainder + (chunk or b"")
+            aligned_size = len(combined) - (len(combined) % 2)
+            if aligned_size:
+                await _publish_audio_chunk(
+                    self.publish_audio,
+                    session_id,
+                    combined[:aligned_size],
+                    generation=generation,
+                )
+            remainder = combined[aligned_size:]
+        log_entry["status"] = "published"
+        self.repository.add_transcript_segment(
+            segment_id=str(uuid.uuid4()),
+            session_id=session_id,
+            runtime_id=state.runtime_id,
+            speaker="proxy",
+            start_ms=0,
+            end_ms=max(1, len(response_text) * 90),
+            text=response_text,
+            confidence=None,
+            is_final=True,
+            provider_version=self.tts.version,
+        )
+
     def interrupt(self, session_id: str, speaker: str) -> bool:
         state = self.sessions.get(session_id)
         if not state or not state.tts_task or state.tts_task.done():
             return False
         state.tts_task.cancel()
+        state.interrupted_response_text = state.active_response_text
         state.agent_log.append(
             {
                 "event": "barge_in",
@@ -146,6 +250,17 @@ class ProxyMediaPipeline:
         if speaker not in ("principal", "teammate_1", "teammate_2"):
             return
 
+        if self.realtime_speech and state.proxy_enabled and generate_proxy:
+            await self._process_realtime_utterance(
+                session_id,
+                state,
+                speaker,
+                pcm_s16le,
+                start_ms=start_ms,
+                end_ms=end_ms,
+            )
+            return
+
         async def audio() -> AsyncIterator[bytes]:
             yield pcm_s16le
 
@@ -184,6 +299,14 @@ class ProxyMediaPipeline:
                     "meeting_transcript": [
                         {"speaker": row.speaker, "text": row.text} for row in history
                     ],
+                    "interrupted_proxy_turn": (
+                        {
+                            "text": state.interrupted_response_text,
+                            "delivery": "interrupted; participants may have heard only a prefix",
+                        }
+                        if state.interrupted_response_text
+                        else None
+                    ),
                 },
                 ensure_ascii=False,
             )
@@ -196,14 +319,15 @@ class ProxyMediaPipeline:
                 f"\nPrompt version: {self.proxy_prompt_version}"
             )
             started = time.monotonic()
-            response_text = (
+            response_text = _clean_proxy_response(
                 await self.llm.complete(system_prompt=system_prompt, input_text=llm_input)
-            ).strip()
+            )
             turn_id = str(uuid.uuid4())
             log_entry = {
                 "event": "proxy_generation",
                 "turn_id": turn_id,
                 "speaker_trigger": speaker,
+                "trigger_text": final_text,
                 "authority_level": authority_level,
                 "prompt_version": self.proxy_prompt_version,
                 "provider_version": self.llm.version,
@@ -215,9 +339,49 @@ class ProxyMediaPipeline:
                 "response_text": response_text,
                 "status": "generated",
             }
+            duplicate = _is_repeated_proxy_response(
+                response_text,
+                state.agent_log,
+            )
+            repeated_trigger = _has_repeated_trigger(
+                final_text, response_text, state.agent_log
+            )
+            if duplicate and not repeated_trigger:
+                retry_prompt = (
+                    system_prompt
+                    + "\nYour draft repeated an earlier answer. Produce a fresh answer to only "
+                    "the latest meaningful human utterance. Do not recap the task or list all "
+                    "options. Use at most two short sentences."
+                )
+                response_text = _clean_proxy_response(
+                    await self.llm.complete(
+                        system_prompt=retry_prompt,
+                        input_text=llm_input,
+                    )
+                )
+                log_entry["response_text"] = response_text
+                log_entry["duplicate_retry"] = True
+                duplicate = False
             state.agent_log.append(log_entry)
             if not response_text:
                 log_entry["status"] = "empty"
+                return
+            if duplicate:
+                log_entry["status"] = "duplicate_suppressed"
+                active_runtime = self.repository.active_runtime(session_id)
+                self.repository.enqueue_event(
+                    session_id,
+                    active_runtime.phase_version if active_runtime else 0,
+                    "MEDIA_PROXY_DUPLICATE_SUPPRESSED",
+                    {
+                        "runtime_id": state.runtime_id,
+                        "speaker": speaker,
+                        "provider_version": self.llm.version,
+                        "response_sha256": hashlib.sha256(
+                            response_text.encode("utf-8")
+                        ).hexdigest(),
+                    },
+                )
                 return
             try:
                 _validate_proxy_authority(response_text, authority_level)
@@ -246,15 +410,24 @@ class ProxyMediaPipeline:
                 if self.begin_proxy_playback
                 else None
             )
+            state.active_response_text = response_text
             async def stream_tts() -> None:
+                remainder = b""
                 async for chunk in self.tts.synthesize(response_text):
-                    if chunk:
+                    combined = remainder + (chunk or b"")
+                    aligned_size = len(combined) - (len(combined) % 2)
+                    if aligned_size:
                         await _publish_audio_chunk(
                             self.publish_audio,
                             session_id,
-                            chunk,
+                            combined[:aligned_size],
                             generation=generation,
                         )
+                    remainder = combined[aligned_size:]
+                # PCM s16le uses two bytes per sample. A provider may split a
+                # sample across streaming chunks; the byte is held until its
+                # pair arrives. A final unpaired byte is an incomplete sample
+                # and must not be sent to LiveKit.
 
             state.tts_task = asyncio.create_task(stream_tts())
             try:
@@ -264,7 +437,9 @@ class ProxyMediaPipeline:
                 return
             finally:
                 state.tts_task = None
+                state.active_response_text = None
             log_entry["status"] = "published"
+            state.interrupted_response_text = None
             self.repository.add_transcript_segment(
                 segment_id=str(uuid.uuid4()),
                 session_id=session_id,
@@ -277,6 +452,129 @@ class ProxyMediaPipeline:
                 is_final=True,
                 provider_version=self.llm.version,
             )
+
+    async def _process_realtime_utterance(
+        self,
+        session_id: str,
+        state: PipelineSession,
+        speaker: str,
+        pcm_s16le: bytes,
+        *,
+        start_ms: int,
+        end_ms: int,
+    ) -> None:
+        assert self.realtime_speech is not None
+        async with state.lock:
+            history = self.repository.list_session_segments(session_id)[-20:]
+            authority_level = (
+                state.authorized_context.get("proxy_config", {}).get("authority_level")
+                or "share_only"
+            )
+            instructions = (
+                f"{PROXY_PROMPT}\nConfigured authority_level: {authority_level}"
+                f"\nPrompt version: {self.proxy_prompt_version}"
+                "\nThis is a native speech-to-speech turn. Reply directly in audio."
+                "\nThe JSON below is authoritative context and recent meeting history:\n"
+                + json.dumps(
+                    {
+                        "authorized_context": state.authorized_context,
+                        "meeting_transcript": [
+                            {"speaker": row.speaker, "text": row.text} for row in history
+                        ],
+                        "current_speaker": speaker,
+                        "interrupted_proxy_turn": state.interrupted_response_text,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            turn_id = str(uuid.uuid4())
+            generation = (
+                self.begin_proxy_playback(session_id, turn_id)
+                if self.begin_proxy_playback
+                else None
+            )
+
+            async def publish(chunk: bytes) -> None:
+                await _publish_audio_chunk(
+                    self.publish_audio,
+                    session_id,
+                    chunk,
+                    generation=generation,
+                )
+
+            async def run_realtime():
+                return await self.realtime_speech.respond(
+                    pcm_s16le,
+                    instructions=instructions,
+                    on_audio=publish,
+                )
+
+            state.active_response_text = "[native realtime audio response]"
+            state.tts_task = asyncio.create_task(run_realtime())
+            try:
+                result = await state.tts_task
+            except asyncio.CancelledError:
+                state.interrupted_response_text = "native realtime response interrupted"
+                state.agent_log.append(
+                    {
+                        "event": "proxy_generation",
+                        "turn_id": turn_id,
+                        "speaker_trigger": speaker,
+                        "provider_version": self.realtime_speech.version,
+                        "status": "interrupted",
+                    }
+                )
+                return
+            finally:
+                state.tts_task = None
+                state.active_response_text = None
+
+            if result.user_text:
+                self.repository.add_transcript_segment(
+                    segment_id=str(uuid.uuid4()),
+                    session_id=session_id,
+                    runtime_id=state.runtime_id,
+                    speaker=speaker,
+                    start_ms=start_ms,
+                    end_ms=max(start_ms + 1, end_ms),
+                    text=result.user_text,
+                    confidence=None,
+                    is_final=True,
+                    provider_version=result.provider_version,
+                )
+            response_text = _clean_proxy_response(result.assistant_text)
+            log_entry = {
+                "event": "proxy_generation",
+                "turn_id": turn_id,
+                "speaker_trigger": speaker,
+                "trigger_text": result.user_text,
+                "authority_level": authority_level,
+                "prompt_version": self.proxy_prompt_version,
+                "provider_version": result.provider_version,
+                "latency_ms": result.latency_ms,
+                "response_text": response_text,
+                "status": "published",
+                "native_speech_to_speech": True,
+            }
+            state.agent_log.append(log_entry)
+            if response_text:
+                try:
+                    _validate_proxy_authority(response_text, authority_level)
+                except NeutralityError as error:
+                    log_entry["post_delivery_authority_warning"] = str(error)
+                self.repository.add_transcript_segment(
+                    segment_id=str(uuid.uuid4()),
+                    session_id=session_id,
+                    runtime_id=state.runtime_id,
+                    speaker="proxy",
+                    start_ms=end_ms,
+                    end_ms=end_ms + max(1, len(response_text) * 45),
+                    text=response_text,
+                    confidence=None,
+                    is_final=True,
+                    provider_version=result.provider_version,
+                )
+            state.interrupted_response_text = None
     async def finalize(self, session_id: str, phase_version: int) -> None:
         state = self.sessions.pop(session_id, None)
         if not state:
@@ -489,6 +787,100 @@ def _validate_proxy_authority(text: str, authority_level: str) -> None:
         re.IGNORECASE,
     ):
         raise NeutralityError("Proxy response exceeded suggest authority")
+
+
+def _is_repeated_proxy_response(
+    candidate: str,
+    agent_log: list[dict],
+    *,
+    prior_proxy_texts: list[str] | None = None,
+) -> bool:
+    """Reject exact and near-duplicate proxy turns before they reach TTS."""
+    normalized_candidate = _normalize_repetition_text(candidate)
+    if len(normalized_candidate) < 4:
+        return False
+
+    previous_texts = list(prior_proxy_texts or [])
+    previous_texts.extend(
+        str(row.get("response_text") or "")
+        for row in agent_log
+        if row.get("event") in {"proxy_generation", "fixed_introduction"}
+    )
+    for previous in reversed(previous_texts[-8:]):
+        normalized_previous = _normalize_repetition_text(previous)
+        if len(normalized_previous) < 4:
+            continue
+        if normalized_candidate == normalized_previous:
+            return True
+
+        shorter_length = min(len(normalized_candidate), len(normalized_previous))
+        if shorter_length >= 12 and (
+            normalized_candidate in normalized_previous
+            or normalized_previous in normalized_candidate
+        ):
+            return True
+
+        matcher = SequenceMatcher(
+            None, normalized_candidate, normalized_previous, autojunk=False
+        )
+        if matcher.ratio() >= 0.82:
+            return True
+        longest = matcher.find_longest_match(
+            0,
+            len(normalized_candidate),
+            0,
+            len(normalized_previous),
+        ).size
+        if shorter_length >= 16 and longest / shorter_length >= 0.86:
+            return True
+    return False
+
+
+def _has_repeated_trigger(
+    trigger_text: str,
+    candidate_response: str,
+    agent_log: list[dict],
+) -> bool:
+    normalized_trigger = _normalize_repetition_text(trigger_text)
+    if len(normalized_trigger) < 2:
+        return True
+    for row in reversed(agent_log[-8:]):
+        previous_response = str(row.get("response_text") or "")
+        previous_trigger = str(row.get("trigger_text") or "")
+        if not previous_response or not previous_trigger:
+            continue
+        if not _texts_are_similar(candidate_response, previous_response):
+            continue
+        if _texts_are_similar(trigger_text, previous_trigger, threshold=0.76):
+            return True
+    return False
+
+
+def _texts_are_similar(left: str, right: str, *, threshold: float = 0.82) -> bool:
+    normalized_left = _normalize_repetition_text(left)
+    normalized_right = _normalize_repetition_text(right)
+    if not normalized_left or not normalized_right:
+        return False
+    if normalized_left == normalized_right:
+        return True
+    return SequenceMatcher(
+        None, normalized_left, normalized_right, autojunk=False
+    ).ratio() >= threshold
+
+
+def _clean_proxy_response(text: str) -> str:
+    """Remove robotic source-attribution boilerplate while preserving its content."""
+    cleaned = text.strip()
+    attribution_prefix = re.compile(
+        r"^(?:(?:根据|按照)\s*(?:P\s*)?(?:所)?授权(?:的)?\s*"
+        r"(?:材料|信息|内容)(?:显示|来看|表明)?\s*[，,：:]?\s*)+",
+        re.IGNORECASE,
+    )
+    return attribution_prefix.sub("", cleaned).strip()
+
+
+def _normalize_repetition_text(text: str) -> str:
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "", text.casefold(), flags=re.UNICODE)
 
 
 async def _publish_audio_chunk(

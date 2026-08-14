@@ -1,4 +1,6 @@
 Create a factual meeting record from the timestamped transcript only.
+Write in the language used by the meeting transcript. If the meeting is in Chinese, use
+natural Simplified Chinese; if it is in English, use English.
 Attribute claims to speakers and distinguish agreement, disagreement, and uncertainty.
 Do not recommend, rank, persuade, address the reader, infer motives, declare a final decision,
 or introduce outside facts.

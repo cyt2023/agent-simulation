@@ -37,3 +37,16 @@ it('submits separate audio-only consent scopes', async () => {
     },
   ]])
 })
+
+it('explains which formative consent fields are still required', async () => {
+  const wrapper = mount(ConsentPhase, {
+    props: { role: 'teammate_2', formative: true },
+  })
+
+  expect(wrapper.get('[data-test="consent-missing"]').text()).toContain('Age band')
+  expect(wrapper.get('[data-test="consent-missing"]').text()).toContain('invitation confirmation')
+  expect(wrapper.get('[data-test="submit-consent"]').attributes('disabled')).toBeDefined()
+
+  await wrapper.get('[data-test="background-age"]').setValue('18-24')
+  expect(wrapper.get('[data-test="consent-missing"]').text()).not.toContain('Age band')
+})

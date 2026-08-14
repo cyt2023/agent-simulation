@@ -15,6 +15,7 @@ import requests
 
 
 COMMANDS = {
+    "START_KICKOFF_MEETING",
     "START_PROXY_MEETING",
     "END_CURRENT_MEETING",
     "BEGIN_HANDOFF",

@@ -333,6 +333,41 @@ export function addStudy1Incident(sessionId, payload) {
   })
 }
 
+export async function createProxyTestRealtimeCall(sdp, language = 'zh-CN') {
+  const response = await fetch('/api/study1/proxy-test/realtime-call', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${getStudy1Token()}`,
+      'Content-Type': 'application/sdp',
+      'X-Study1-Language': language,
+    },
+    body: sdp,
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data?.message || data?.error || `Realtime connection failed (${response.status})`)
+  }
+  return response.text()
+}
+
+export function saveProxyTestTranscript(payload) {
+  return request('/api/study1/proxy-test/transcripts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function createProtocolIntervention(sessionId, payload) {
+  return request(`/api/study1/sessions/${encodeURIComponent(sessionId)}/interventions`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchProtocolInterventions(sessionId) {
+  return request(`/api/study1/sessions/${encodeURIComponent(sessionId)}/interventions`)
+}
+
 export function cloneStudy1Session(sessionId, sessionName) {
   return request(`/api/study1/sessions/${encodeURIComponent(sessionId)}/clone`, {
     method: 'POST',

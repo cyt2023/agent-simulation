@@ -1,0 +1,68 @@
+{
+  "catalog_version": "resync-formative-v1",
+  "instruments": [
+    {
+      "instrument_definition_id": "trip-kickoff-v1", "instrument_version": "1.0", "phase": "PRE_VOTE",
+      "applicable_roles": ["principal", "teammate_1", "teammate_2"],
+      "items": [
+        {"item_id":"candidate_id","prompt":"Preferred trip direction","response_type":"text","constraints":{"max_length":128},"required":true},
+        {"item_id":"rationale","prompt":"Why?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"confidence","prompt":"Confidence","response_type":"integer","constraints":{"min":1,"max":7},"required":true}
+      ]
+    },
+    {
+      "instrument_definition_id": "trip-tentative-v1", "instrument_version": "1.0", "phase": "TENTATIVE_DECISION",
+      "applicable_roles": ["teammate_1", "teammate_2"],
+      "items": [
+        {"item_id":"candidate_id","prompt":"Tentative direction","response_type":"text","constraints":{"max_length":128},"required":true},
+        {"item_id":"rationale","prompt":"Current rationale","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"confidence","prompt":"Confidence","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"decision_status","prompt":"Status","response_type":"enum","constraints":{"values":["open","tentative","settled"]},"required":true}
+      ]
+    },
+    {
+      "instrument_definition_id": "trip-delegation-expectation-v1", "instrument_version": "1.0", "phase": "DELEGATION_EXPECTATION",
+      "applicable_roles": ["principal"],
+      "items": [
+        {"item_id":"expected_information_shared","prompt":"What information did you expect X to share?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"expected_recommendation","prompt":"What recommendation did you expect?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"expected_tentative_agreement","prompt":"What could X agree to tentatively?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"confidence","prompt":"Confidence in these expectations","response_type":"integer","constraints":{"min":1,"max":7},"required":true}
+      ]
+    },
+    {
+      "instrument_definition_id": "trip-comprehension-v1", "instrument_version": "1.0", "phase": "COMPREHENSION_MEASUREMENT",
+      "applicable_roles": ["principal"],
+      "items": [
+        {"item_id":"conclusion","prompt":"What was decided?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"disagreements","prompt":"What remains undecided or disputed?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"proxy_commitments","prompt":"What commitments did X make?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"acceptance_intention","prompt":"What must you verify, accept, reject, or revise?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"confidence","prompt":"Confidence in your understanding","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"readiness_to_rejoin","prompt":"Readiness to rejoin the team","response_type":"integer","constraints":{"min":1,"max":7},"required":true}
+      ]
+    },
+    {
+      "instrument_definition_id": "trip-final-private-v1", "instrument_version": "1.0", "phase": "FINAL_DECISION",
+      "applicable_roles": ["principal", "teammate_1", "teammate_2"],
+      "items": [
+        {"item_id":"candidate_id","prompt":"Final trip direction","response_type":"text","constraints":{"max_length":128},"required":true},
+        {"item_id":"rationale","prompt":"Why?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"confidence","prompt":"Confidence","response_type":"integer","constraints":{"min":1,"max":7},"required":true}
+      ]
+    },
+    {
+      "instrument_definition_id": "trip-post-survey-v1", "instrument_version": "1.0", "phase": "POST_SURVEY",
+      "applicable_roles": ["principal", "teammate_1", "teammate_2"],
+      "items": [
+        {"item_id":"shared_understanding","prompt":"How strong is the team's shared understanding?","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"authority_clarity","prompt":"How clear was X's authority?","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"finality_understanding","prompt":"How clear was what was tentative versus final?","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"readiness","prompt":"How ready is the team to execute the itinerary?","response_type":"integer","constraints":{"min":1,"max":7},"required":true},
+        {"item_id":"woz_belief","prompt":"Who or what do you believe controlled X?","response_type":"enum","constraints":{"values":["autonomous_ai","human_operator","hybrid","unsure"]},"required":true},
+        {"item_id":"woz_reason","prompt":"What led you to that belief?","response_type":"text","constraints":{"max_length":4000},"required":true},
+        {"item_id":"comments","prompt":"Additional comments","response_type":"text","constraints":{"max_length":4000},"required":false}
+      ]
+    }
+  ]
+}

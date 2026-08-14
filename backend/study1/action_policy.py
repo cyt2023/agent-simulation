@@ -69,7 +69,10 @@ MATERIAL_PHASES_BY_ROLE = {
 }
 
 ACTION_POLICIES = {
-    "submit": ActionPolicy(frozenset({"running"}), roles=HUMAN_ROLE_VALUES),
+    # Consent is submitted while a newly-created Session is still waiting in
+    # SETUP. Submission-specific phase rules continue to reject every other
+    # payload that does not belong to the current phase.
+    "submit": ActionPolicy(frozenset({"waiting", "running"}), roles=HUMAN_ROLE_VALUES),
     "advance": ActionPolicy(frozenset({"running"}), roles=frozenset({"researcher"})),
     "issue_media_access": ActionPolicy(
         frozenset({"running"}), roles=HUMAN_ROLE_VALUES

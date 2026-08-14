@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -258,6 +259,56 @@ async def test_recorder_disconnect_clears_connection_so_it_can_reconnect(monkeyp
 
     assert len(rooms) == 2
     assert runtime._recorder_rooms["session-1"] is rooms[1]
+
+
+@pytest.mark.asyncio
+async def test_recorder_consumes_tracks_that_existed_before_reconnect(monkeypatch):
+    consumed = asyncio.Event()
+    audio_track = SimpleNamespace(kind=rtc.TrackKind.KIND_AUDIO, sid="track-1")
+    publication = SimpleNamespace(sid="publication-1", track=audio_track)
+    participant = SimpleNamespace(
+        identity="p-1",
+        name="principal",
+        track_publications={"publication-1": publication},
+    )
+
+    class FakeRoom:
+        def __init__(self):
+            self.handlers = {}
+            self.remote_participants = {"p-1": participant}
+
+        def on(self, event):
+            def register(handler):
+                self.handlers[event] = handler
+                return handler
+
+            return register
+
+        async def connect(self, *_args):
+            return None
+
+        async def disconnect(self):
+            return None
+
+    async def consume_track(session_id, identity, track):
+        assert (session_id, identity, track) == (
+            "session-1",
+            "principal",
+            audio_track,
+        )
+        consumed.set()
+
+    monkeypatch.setattr("media_service.app.livekit_runtime.rtc.Room", FakeRoom)
+    runtime = LiveKitRoomRuntime(_settings(), audio_consumer=lambda *_args: None)
+    runtime._consume_track = consume_track
+
+    await runtime.connect_recorder(
+        "session-1", "runtime-1", 5, "study1-session-1-audio"
+    )
+    await asyncio.wait_for(consumed.wait(), timeout=1)
+    await asyncio.sleep(0)
+
+    assert ("session-1", "publication-1") not in runtime._consuming_tracks
 
 
 @pytest.mark.asyncio

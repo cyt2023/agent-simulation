@@ -12,7 +12,7 @@ describe('Study 1 researcher media controls', () => {
     expect(startCommandForPhase('PROXY_MEETING')).toBe('START_PROXY_MEETING')
     expect(startCommandForPhase('HANDOFF')).toBe('BEGIN_HANDOFF')
     expect(startCommandForPhase('SYNC_MEETING')).toBe('START_SYNC_MEETING')
-    expect(startCommandForPhase('PRE_VOTE')).toBeNull()
+    expect(startCommandForPhase('PRE_VOTE')).toBe('START_KICKOFF_MEETING')
   })
 
   it('allows explicit meeting end only for active meeting phases', () => {

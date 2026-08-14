@@ -58,6 +58,24 @@ describe('Study1MeetingWorkspace', () => {
     ])
   })
 
+  it('shows all three people during the formative kickoff', () => {
+    const wrapper = mount(Study1MeetingWorkspace, {
+      props: {
+        sessionId: 'session-1',
+        phase: 'PRE_VOTE',
+        phaseVersion: 3,
+        role: 'teammate_2',
+        audioSession: audioSession(),
+      },
+    })
+
+    expect(wrapper.findAll('[data-participant-seat]').map(seat => seat.attributes('data-role'))).toEqual([
+      'principal', 'teammate_1', 'teammate_2',
+    ])
+    expect(wrapper.text()).toContain('P, T1, and T2')
+    expect(wrapper.text()).not.toContain('T1 and T2 remain connected')
+  })
+
   it('keeps three stable seats with an inactive placeholder during bridge phases', () => {
     const wrapper = mount(Study1MeetingWorkspace, {
       props: {
