@@ -632,3 +632,54 @@ it('offers a prominent ZIP download when the experiment is complete', async () =
   URL.createObjectURL = originalCreateObjectURL
   URL.revokeObjectURL = originalRevokeObjectURL
 })
+
+it('offers a prominent ZIP snapshot download while the experiment is incomplete', async () => {
+  const navigationSpy = vi.spyOn(window.performance, 'getEntriesByType')
+    .mockReturnValue([{ type: 'reload' }])
+  const originalCreateObjectURL = URL.createObjectURL
+  const originalRevokeObjectURL = URL.revokeObjectURL
+  URL.createObjectURL = vi.fn(() => 'blob:study-export-in-progress')
+  URL.revokeObjectURL = vi.fn()
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+  sessionStorage.setItem('study1_researcher_active_session_id', 'session-in-progress')
+  getStudy1Identity.mockReturnValue({ role: 'researcher' })
+  listStudy1Sessions.mockResolvedValue({
+    sessions: [{
+      session_id: 'session-in-progress',
+      session_name: 'In-progress study',
+      phase: 'PROXY_MEETING',
+      status: 'active',
+    }],
+  })
+  fetchResearcherDashboard.mockResolvedValue({
+    session_name: 'In-progress study', phase: 'PROXY_MEETING', status: 'active',
+    ready_to_advance: false, remaining_seconds: 120,
+    phase_started_at: '2026-08-21T00:00:00Z', next_phase: 'TENTATIVE_DECISION',
+    media_service_status: 'ready', artifacts: { summary: 'pending', transcript: 'pending' },
+    incident_count: 0, participants: [], not_submitted: [],
+  })
+  fetchMediaStatus.mockResolvedValue({ mode: 'live' })
+  fetchQualitySnapshot.mockResolvedValue({})
+  fetchMarkers.mockResolvedValue({ markers: [] })
+  fetchReplayPlans.mockResolvedValue({ replay_plans: [] })
+  exportStudy1Data.mockResolvedValue(new Blob(['partial zip'], { type: 'application/zip' }))
+
+  const wrapper = mount(Study1Researcher)
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('CURRENT EXPERIMENT SNAPSHOT')
+  expect(wrapper.text()).toContain('The ZIP includes every record available so far')
+  const downloadButton = wrapper.get('[data-test="download-session-files"]')
+  await downloadButton.trigger('click')
+  await flushPromises()
+
+  expect(exportStudy1Data).toHaveBeenCalledWith('session-in-progress')
+  expect(clickSpy).toHaveBeenCalled()
+
+  wrapper.unmount()
+  clickSpy.mockRestore()
+  navigationSpy.mockRestore()
+  URL.createObjectURL = originalCreateObjectURL
+  URL.revokeObjectURL = originalRevokeObjectURL
+})

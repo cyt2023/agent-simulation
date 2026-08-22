@@ -847,15 +847,23 @@ onUnmounted(() => {
         </section>
         <ResearcherProgressBoard :dashboard="dashboard" />
         <section
-          v-if="dashboard.phase === 'COMPLETED' || dashboard.status === 'completed'"
           class="completion-download"
+          :class="{ 'completion-download--snapshot': dashboard.phase !== 'COMPLETED' && dashboard.status !== 'completed' }"
           aria-labelledby="completion-download-title"
         >
           <div class="completion-download__icon" aria-hidden="true"><Download :size="28" /></div>
           <div class="completion-download__copy">
-            <span>{{ uiText('EXPERIMENT COMPLETE') }}</span>
+            <span>{{ uiText(
+              dashboard.phase === 'COMPLETED' || dashboard.status === 'completed'
+                ? 'EXPERIMENT COMPLETE'
+                : 'CURRENT EXPERIMENT SNAPSHOT'
+            ) }}</span>
             <h2 id="completion-download-title">{{ uiText('Download this experiment’s files') }}</h2>
-            <p>{{ uiText('One ZIP file includes participant responses, decisions, event logs, transcript, summary, and available audio recordings.') }}</p>
+            <p>{{ uiText(
+              dashboard.phase === 'COMPLETED' || dashboard.status === 'completed'
+                ? 'One ZIP file includes participant responses, decisions, event logs, transcript, summary, and available audio recordings.'
+                : 'The ZIP includes every record available so far. Unfinished phases, pending artifacts, and active audio may be absent.'
+            ) }}</p>
             <p v-if="exportNotice" class="completion-download__notice" role="status">{{ exportNotice }}</p>
           </div>
           <button
@@ -1092,6 +1100,9 @@ code { overflow-wrap:anywhere; }
 .completion-download__copy .completion-download__notice { margin-top:.4rem; color:#176b58; font-weight:750; }
 .completion-download__button { display:flex; align-items:center; justify-content:center; gap:.5rem; min-width:235px; min-height:3.25rem; background:#176b58; box-shadow:0 6px 16px rgba(23,107,88,.22); }
 .completion-download__button:not(:disabled):hover { background:#125746; }
+.completion-download--snapshot { border-color:#9cb9db; background:linear-gradient(135deg,#edf5ff 0%,#f8fbff 100%); }
+.completion-download--snapshot .completion-download__icon,.completion-download--snapshot .completion-download__button { background:#245f99; }
+.completion-download--snapshot .completion-download__copy span { color:#245f99; }
 .controls { display:grid; gap:.85rem; margin:1.25rem 0 3rem; padding:1rem; border:1px solid #dce3e9; border-radius:12px; background:#f9fbfc; }
 .primary-controls,.secondary-controls,.safety-controls { display:flex; flex-wrap:wrap; gap:.65rem; }
 .primary-controls { align-items:stretch; }
