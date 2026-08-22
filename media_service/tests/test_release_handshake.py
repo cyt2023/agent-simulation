@@ -21,6 +21,9 @@ def _client():
         livekit_url="ws://livekit:7880",
         livekit_api_key="devkey",
         livekit_api_secret="test-livekit-secret-at-least-32-bytes",
+        media_provider="openai",
+        openai_api_key="test-openai-key",
+        openai_realtime_enabled=True,
         study1_release_id="study1-release-v1",
         study1_release_checksum="abc123",
     )

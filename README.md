@@ -3,7 +3,7 @@
 本仓库基于 **A Configurable Research Platform for Human-LLM Agent Collaboration** 扩展了 Study 1 实验系统。当前实现将实验流程与会议媒体能力严格拆分为两个服务：
 
 - **A（主平台）**：唯一的实验流程控制者，负责 Session、角色权限、阶段状态机、Hidden Profile、提交、Review、研究者控制台、主数据库和最终导出；
-- **B（会议与 Proxy 服务）**：负责 LiveKit 语音会议、麦克风、录音、ASR、LLM、TTS、单一 Proxy Runtime（X）、逐字稿和中性摘要。
+- **B（会议与 Proxy 服务）**：负责 LiveKit 语音会议、麦克风、录音、单一持久 OpenAI Realtime Proxy Runtime（X）、逐字稿和中性摘要。
 
 本文档以当前 Study 1 实现为准，面向需要部署、操作实验、联调接口和验证数据的研究者及开发者。
 
@@ -26,7 +26,7 @@ X 不是独立被试者，不参与个人投票。它只能使用 P 已授权的
 | --- | --- |
 | Study 1 前端 | 一次性邀请、角色化 Participant 页面、P 隔离等待室、设备检查、语音会议、Review、研究者控制台、全英文实验 UI |
 | A / Flask | 服务器权威状态机、角色权限、材料隔离、锁定与修订式提交、Review 门控、UI 事件、事故、媒体代理接口、完整 ZIP 导出 |
-| B / FastAPI | LiveKit Token、Proxy/Sync 房间、隐藏同步会议录音参与者、录音、ASR、LLM、TTS、单一 X、逐字稿、中性摘要、持久化命令与回调 |
+| B / FastAPI | LiveKit Token、Proxy/Sync 房间、隐藏同步会议录音参与者、录音、持久原生语音到语音 X、逐字稿、中性摘要、持久化命令与回调 |
 | 数据 | A/B PostgreSQL schema 隔离、阶段和操作审计、媒体清单、逐字稿、摘要、录音与版本信息 |
 | 实时通信 | Socket.IO 阶段/就绪状态通知；LiveKit 麦克风音频 |
 
@@ -82,6 +82,64 @@ flowchart LR
 字段级 A/B 约束见 [`contracts/study1-media-contract.md`](./contracts/study1-media-contract.md)。
 
 ## 快速开始
+
+### 从 GitHub 部署当前正式 Realtime 版本
+
+本节是服务器更新清单。请在有仓库和服务器权限的电脑上执行；不要把 `.env`、API Key、数据库备份或实验导出复制进仓库。
+
+1. 先确认服务器现有 `.env` 和数据库已有受控备份，再只做 fast-forward 更新：
+
+```bash
+git status --short
+git fetch origin --prune
+git switch main
+git pull --ff-only origin main
+git rev-parse --short HEAD
+```
+
+如果 `git status --short` 有输出，先确认这些服务器本地修改的归属，不要覆盖。不要用 `git reset --hard` 对齐服务器。
+
+2. 保留服务器原 `.env`，参照 `.env.example` 手动补齐或更新以下正式媒体配置：
+
+```dotenv
+MEDIA_PROVIDER=openai
+OPENAI_API_KEY=replace-with-server-secret
+OPENAI_REALTIME_ENABLED=true
+OPENAI_REALTIME_MODEL=gpt-realtime-2.1
+OPENAI_REALTIME_VOICE=marin
+OPENAI_REALTIME_TRANSCRIPTION_MODEL=gpt-4o-transcribe
+OPENAI_ASR_LANGUAGE=zh
+FORMAL_VAD_THRESHOLD=350
+FORMAL_VAD_MIN_SPEECH_MS=250
+FORMAL_VAD_END_SILENCE_MS=600
+
+# A 与 B 必须读取同一组冻结发布标识。建议把本次 Git commit SHA
+# 作为 checksum，并给 release ID 使用清楚的日期或版本名。
+STUDY1_RELEASE_ID=study1-realtime-2026-08-24
+STUDY1_RELEASE_CHECKSUM=replace-with-full-git-commit-sha
+```
+
+`gpt-realtime-2.1` 支持音频输入/输出和 Realtime endpoint；模型与账号可用性以 [OpenAI 官方模型页](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) 为准。冻结发布只要设置了 `STUDY1_RELEASE_ID` 或 `STUDY1_RELEASE_CHECKSUM`，Media Service 就会强制校验 `MEDIA_PROVIDER=openai`、Realtime 已启用且存在 API Key；配置错误时直接拒绝启动，不会回退到旧的 ASR → LLM → TTS 或 Mock 链路。
+
+3. 校验配置并重建服务。`docker compose up` 不会删除现有数据库卷：
+
+```bash
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+docker compose logs --tail=200 media-service backend livekit frontend
+```
+
+4. 部署后至少完成以下冒烟检查：
+
+- `postgres`、`livekit`、`media-service` 为 healthy，`backend`、`frontend` 为 running；
+- Researcher 页面能够登录并创建一条测试 Session；
+- P 的 Proxy 配置页要求填写目标、排序偏好及理由、各方案立场、量化硬限制、可接受权衡以及必须留给 P 的问题；
+- Proxy Meeting 中连续问答不会每轮重置上下文，能够被自然打断，且不会重复播放同一回答；
+- `docker compose logs media-service` 中没有 `OPENAI_REALTIME_SESSION_FAILED` 或 `MEDIA_ERROR`；
+- 测试完成后下载未完成 Session 的 ZIP，确认逐字稿、agent log 和媒体记录存在。
+
+正式 Proxy 使用一个贯穿整场会议的服务端 OpenAI Realtime WebSocket。LiveKit 仍负责参与者身份、房间、录音和音频发布；应用 VAD 使用已验收的 `250 ms` 最短语音与 `600 ms` 结束静音参数。重复回答先经过约 `500 ms` 音频隔离门，再决定播放或拦截；参与者插话时会取消并截断当前 Realtime response。
 
 ### 环境要求
 
@@ -223,7 +281,7 @@ Researcher 可执行的 Session 控制：
 1. 打开专属邀请链接并完成一次性兑换；身份由服务器签名 Token 决定。
 2. 在 `MATERIAL_READING` 只阅读 P 的 Hidden Profile，完成材料确认。
 3. 在 `PRE_VOTE` 提交讨论前判断、理由和信心。
-4. 在 `PROXY_CONFIGURATION` 填写优先事项和边界，选择允许 X 使用的 P 材料，并显式确认授权。
+4. 在 `PROXY_CONFIGURATION` 具体填写决策目标、排序偏好及理由、当前倾向、各方案立场、量化硬限制、可接受权衡、必须留给 P 的问题、未知情况策略和权限边界；选择允许 X 使用的 P 材料并显式确认授权。
 5. X 会议期间进入隔离等待室。P 不会获得该房间的 LiveKit Token，也不能听到 T1/T2/X 的讨论。
 6. T1/T2 提交暂定决定后，P 在 `DELEGATION_EXPECTATION` 先报告委托预期。
 7. 进入 `REVIEW` 后阅读中性摘要；逐字稿默认折叠。系统记录页面进入/离开、摘要可见、逐字稿展开、片段可见、滚动深度和主动阅读时间。
@@ -311,16 +369,21 @@ A 和 B 使用同一个 PostgreSQL 实例时仍保持权限隔离：
 | `MEDIA_PROVIDER` | ASR/LLM/TTS | 必需配置 | 用途 |
 | --- | --- | --- | --- |
 | `mock` | 确定性 Mock Provider | 无外部模型密钥 | 本地流程和集成测试 |
-| `openai` | 当前实现直接使用 OpenAI Endpoint | `OPENAI_API_KEY` | 真实 ASR、LLM 和 TTS |
-| `azure` | Azure OpenAI Deployment | `AZURE_OPENAI_ENDPOINT`、`AZURE_OPENAI_API_KEY` 及下列 Deployment 变量 | 真实 ASR、LLM 和 TTS |
+| `openai` | 正式 Proxy 使用持久原生 Realtime speech-to-speech；批量 ASR 只用于结束时转录恢复 | `OPENAI_API_KEY` 及 Realtime 变量 | 正式 Study 1 实验 |
+| `azure` | Azure OpenAI Deployment | `AZURE_OPENAI_ENDPOINT`、`AZURE_OPENAI_API_KEY` 及下列 Deployment 变量 | 旧的非正式/开发链路；正式 Study 1 启动会拒绝 |
 
-OpenAI 可选模型变量：
+正式 OpenAI Realtime 变量：
 
 ```dotenv
-OPENAI_LLM_MODEL=gpt-4o-mini
-OPENAI_ASR_MODEL=whisper-1
-OPENAI_TTS_MODEL=tts-1
-OPENAI_TTS_VOICE=alloy
+MEDIA_PROVIDER=openai
+OPENAI_REALTIME_ENABLED=true
+OPENAI_REALTIME_MODEL=gpt-realtime-2.1
+OPENAI_REALTIME_VOICE=marin
+OPENAI_REALTIME_TRANSCRIPTION_MODEL=gpt-4o-transcribe
+OPENAI_ASR_LANGUAGE=zh
+FORMAL_VAD_THRESHOLD=350
+FORMAL_VAD_MIN_SPEECH_MS=250
+FORMAL_VAD_END_SILENCE_MS=600
 ```
 
 Azure 配置：
@@ -337,11 +400,13 @@ OPENAI_TTS_VOICE=alloy
 
 当前 B 的 Provider Factory 只接受 `mock`、`openai` 和 `azure`。DeepSeek 和通义千问目前不能直接通过 `MEDIA_PROVIDER` 选择；虽然它们提供 OpenAI 风格接口，但当前实现没有可配置的 Base URL，不能把 `openai` 模式直接视为通用兼容模式。
 
-Proxy 和摘要采用版本化 Prompt，并在输出侧执行中性校验：
+Proxy 和摘要采用版本化 Prompt，并在输出侧执行权限与重复校验：
 
 - X 必须把 P 授权内容归因给 P，不得把它表达成自己的立场；
-- 不得推荐、排序、劝服、施压、投票或宣告最终决定；
-- 非中性的实时回复会在 TTS 和音频发布前被阻断，并记录 `MEDIA_PROXY_NEUTRALITY_BLOCKED`；
+- X 把 P 委托卡中的每个结构化答案视为明确约束；未覆盖问题必须遵守 `unknown_situation_policy`，不得虚构 P 的立场；
+- `share_only` 不得推荐或排序；所有权限级别均不得劝服、施压、投票或宣告最终决定；
+- Realtime 会话在整场 Proxy Meeting 内持续存在；断线重连只恢复最近会话历史，不会每句话重新读取材料后从头回答；
+- 近似重复回复会在短音频隔离窗口中被取消并记录 `MEDIA_PROXY_DUPLICATE_SUPPRESSED`；Provider 故障记录 `OPENAI_REALTIME_SESSION_FAILED` 并 fail closed；
 - 摘要必须引用最终 Transcript Segment，保留分歧和不确定性；
 - 无效摘要在相同 Transcript、Prompt、模型和 Provider 配置下固定重试一次，第二次失败后 Fail Closed。
 
@@ -543,6 +608,20 @@ python -m pytest -p no:cacheprovider backend\tests\study1 -q
 npm --prefix frontend test -- --run
 npm --prefix frontend run build
 ```
+
+仅验证正式 Proxy 语音效果、但本机暂时没有 PostgreSQL/LiveKit 时，可使用本地 Realtime harness。密钥写在仓库外的临时文件，输入不会回显：
+
+```bash
+umask 077
+read -s OPENAI_KEY
+printf '%s' "$OPENAI_KEY" > /tmp/collabsync-openai-key
+unset OPENAI_KEY
+OPENAI_API_KEY_FILE=/tmp/collabsync-openai-key \
+  python -m uvicorn media_service.dev_realtime_harness:app \
+  --host 127.0.0.1 --port 8765
+```
+
+打开 `http://127.0.0.1:8765`，建议戴耳机并允许麦克风。该页面绕过 LiveKit/PostgreSQL，但复用正式实验的持久 Realtime Provider、规范化提示词、VAD、打断和防重复逻辑。测试结束后删除 `/tmp/collabsync-openai-key`。
 
 Compose：
 

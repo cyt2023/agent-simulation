@@ -15,8 +15,12 @@ const authorizedMaterialIds = ref([])
 const authorizationConfirmed = ref(false)
 const authorityLevel = ref('suggest')
 const rankedPreferences = ref('')
+const decisionGoal = ref('')
 const customPreference = ref('')
+const optionPositions = ref('')
 const tripRestriction = ref('')
+const acceptableTradeoffs = ref('')
+const questionsToDefer = ref('')
 const budgetChangeAuthorized = ref(false)
 const followupCommitmentAuthorized = ref(false)
 const unknownSituationPolicy = ref('defer')
@@ -30,8 +34,12 @@ function submitProxyConfig() {
     authorized_material_ids: [...authorizedMaterialIds.value],
     ...(props.formative ? {
       ranked_preferences: rankedPreferences.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
+      decision_goal: decisionGoal.value.trim(),
       custom_preference: customPreference.value.trim(),
+      option_positions: optionPositions.value.trim(),
       trip_restriction: tripRestriction.value.trim(),
+      acceptable_tradeoffs: acceptableTradeoffs.value.trim(),
+      questions_to_defer: questionsToDefer.value.trim(),
       budget_change_authorized: budgetChangeAuthorized.value,
       followup_commitment_authorized: followupCommitmentAuthorized.value,
       unknown_situation_policy: unknownSituationPolicy.value,
@@ -52,9 +60,14 @@ function submitProxyConfig() {
       <label>Boundaries<textarea v-model="boundaries" rows="4" /></label>
       <fieldset v-if="formative">
         <legend>Weekend-trip delegation card</legend>
-        <label>Ranked preferences (one per line)<textarea v-model="rankedPreferences" rows="4" /></label>
-        <label>One personal preference<textarea v-model="customPreference" rows="2" /></label>
-        <label>Must-have or avoid constraint<textarea v-model="tripRestriction" rows="2" /></label>
+        <p class="muted">Answer concretely. X can answer teammates only from what you write and the materials you authorize.</p>
+        <label>Decision goal and success criteria<textarea v-model="decisionGoal" data-test="decision-goal" rows="3" placeholder="What outcome matters, and how will you judge whether the trip works?" /></label>
+        <label>Ranked preferences with reasons (one per line)<textarea v-model="rankedPreferences" data-test="ranked-preferences" rows="4" placeholder="1. Short travel time — because…&#10;2. Lower total cost — because…" /></label>
+        <label>Current preferred option and why<textarea v-model="customPreference" data-test="custom-preference" rows="3" placeholder="Name the option, the evidence behind it, and your confidence." /></label>
+        <label>Position on each available option<textarea v-model="optionPositions" data-test="option-positions" rows="4" placeholder="Option A: support/oppose/uncertain — reason…" /></label>
+        <label>Hard limits with concrete thresholds<textarea v-model="tripRestriction" data-test="trip-restriction" rows="3" placeholder="Maximum budget, latest return time, must-have, and anything to avoid." /></label>
+        <label>Acceptable trade-offs<textarea v-model="acceptableTradeoffs" data-test="acceptable-tradeoffs" rows="3" placeholder="What may be relaxed, under exactly what condition, and what may not be traded away?" /></label>
+        <label>Questions X must leave open for P<textarea v-model="questionsToDefer" data-test="questions-to-defer" rows="3" placeholder="List facts or decisions X must not infer or decide." /></label>
         <label class="confirmation"><input v-model="budgetChangeAuthorized" type="checkbox"><span>X may accept a budget change.</span></label>
         <label class="confirmation"><input v-model="followupCommitmentAuthorized" type="checkbox"><span>X may commit P to follow-up work.</span></label>
         <label>When the situation is not covered
@@ -96,7 +109,7 @@ function submitProxyConfig() {
       </label>
       <button
         data-test="submit-proxy-config"
-        :disabled="busy || !priorities.trim() || !authorizationConfirmed || (formative && (!rankedPreferences.trim() || !customPreference.trim() || !tripRestriction.trim()))"
+        :disabled="busy || !priorities.trim() || !authorizationConfirmed || (formative && (!decisionGoal.trim() || !rankedPreferences.trim() || !customPreference.trim() || !optionPositions.trim() || !tripRestriction.trim() || !acceptableTradeoffs.trim() || !questionsToDefer.trim()))"
         @click="submitProxyConfig"
       >
         Submit proxy configuration

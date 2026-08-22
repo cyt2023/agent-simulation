@@ -8,7 +8,12 @@ import zipfile
 
 import pytest
 
-from media_service.app.pipeline import PROXY_PROMPT, ProxyMediaPipeline, _clean_proxy_response
+from media_service.app.pipeline import (
+    PROXY_PROMPT,
+    ProxyMediaPipeline,
+    _clean_proxy_response,
+    build_realtime_session_instructions,
+)
 from media_service.app.providers.base import AsrResult
 from media_service.app.providers.openai_speech_realtime import RealtimeSpeechResult
 
@@ -97,9 +102,29 @@ class FakeRealtimeSpeech:
 
     def __init__(self):
         self.calls = []
+        self.sessions = {}
+        self.closed = []
 
-    async def respond(self, pcm, *, instructions, on_audio):
-        self.calls.append((pcm, instructions))
+    def begin_session(self, session_id, *, instructions):
+        self.sessions[session_id] = instructions
+
+    async def close_session(self, session_id):
+        self.closed.append(session_id)
+
+    async def cancel_response(self, _session_id):
+        return True
+
+    async def respond(
+        self,
+        session_id,
+        pcm,
+        *,
+        speaker,
+        on_audio,
+        audio_gate=None,
+        interrupted_proxy_turn=False,
+    ):
+        self.calls.append((session_id, pcm, speaker, self.sessions[session_id]))
         await on_audio(b"native-audio-1")
         await on_audio(b"native-audio-2")
         return RealtimeSpeechResult(
@@ -134,6 +159,29 @@ def test_proxy_response_removes_robotic_authorization_preface():
         "P 希望控制预算。"
     )
     assert _clean_proxy_response("P 更看重交通时间。") == "P 更看重交通时间。"
+
+
+def test_formal_realtime_prompt_preserves_detailed_delegation_constraints():
+    instructions = build_realtime_session_instructions(
+        {
+            "interface_language": "zh-CN",
+            "proxy_config": {
+                "authority_level": "suggest",
+                "decision_goal": "周日晚上八点前返程",
+                "option_positions": "A 支持；B 反对，因为返程太晚",
+                "acceptable_tradeoffs": "可以多花 100 元换取早一小时返程",
+                "questions_to_defer": "超过预算上限必须留给 P 确认",
+                "unknown_situation_policy": "require_principal",
+            },
+        },
+        prompt_version="proxy-v2",
+    )
+
+    assert "one persistent native speech-to-speech meeting" in instructions
+    assert "Treat each structured delegation-card answer as an explicit constraint" in instructions
+    assert '"authority_level": "suggest"' in instructions
+    assert "可以多花 100 元换取早一小时返程" in instructions
+    assert "never invent P's preference" in instructions
 
 
 @pytest.mark.asyncio
@@ -488,8 +536,12 @@ async def test_proxy_pipeline_uses_native_realtime_speech_to_speech(repository, 
         end_ms=900,
     )
 
-    assert realtime.calls[0][0] == b"human-pcm"
-    assert "share_only" in realtime.calls[0][1]
+    assert realtime.calls[0][:3] == (
+        "session-realtime",
+        b"human-pcm",
+        "teammate_1",
+    )
+    assert "share_only" in realtime.calls[0][3]
     assert b"".join(chunk for _session, chunk in published) == (
         b"native-audio-1native-audio-2"
     )

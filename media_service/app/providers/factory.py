@@ -12,7 +12,6 @@ from .base import (
 )
 from .mock import MockAsrProvider, MockLanguageModelProvider, MockTtsProvider
 from .openai import OpenAIAsrProvider, OpenAILanguageModelProvider, OpenAITtsProvider
-from .openai_realtime import OpenAIRealtimeAsrProvider
 from .openai_speech_realtime import OpenAIRealtimeSpeechProvider
 
 
@@ -51,20 +50,25 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
     if provider == "openai":
         if not settings.openai_api_key:
             raise ValueError("OPENAI_API_KEY is required for MEDIA_PROVIDER=openai")
-        if formal and settings.openai_asr_model == "whisper-1":
+        if formal and not settings.openai_realtime_enabled:
             raise ProviderCapabilityError(
-                "Formal Study 1 requires streaming ASR; whisper-1 is batch ASR"
+                "Formal Study 1 requires OPENAI_REALTIME_ENABLED=true; "
+                "the legacy ASR -> LLM -> TTS Proxy chain is disabled"
             )
         openai_base_url = settings.openai_base_url
-        asr = (
-            OpenAIRealtimeAsrProvider(settings.openai_asr_model, settings.openai_api_key)
+        # Formal Proxy turns use the native Realtime speech provider below. This
+        # batch provider is retained only for finalize-time transcript recovery;
+        # it is never allowed to generate a late Proxy answer.
+        asr_model = (
+            settings.openai_realtime_transcription_model
             if formal
-            else OpenAIAsrProvider(
-                settings.openai_asr_model,
-                settings.openai_api_key,
-                language=settings.openai_asr_language,
-                base_url=openai_base_url,
-            )
+            else settings.openai_asr_model
+        )
+        asr = OpenAIAsrProvider(
+            asr_model,
+            settings.openai_api_key,
+            language=settings.openai_asr_language,
+            base_url=openai_base_url,
         )
         return ProviderBundle(
             asr,
@@ -81,10 +85,10 @@ def create_provider_bundle(settings: Settings, *, formal: bool = False) -> Provi
                 base_url=openai_base_url,
             ),
             ProviderCapabilities(
-                streaming_asr=formal,
+                streaming_asr=formal and settings.openai_realtime_enabled,
                 streaming_llm=False,
                 streaming_tts=True,
-                batch_asr=not formal,
+                batch_asr=True,
             ),
             (
                 OpenAIRealtimeSpeechProvider(

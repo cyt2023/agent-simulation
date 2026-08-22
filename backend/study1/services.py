@@ -4552,7 +4552,14 @@ class Study1Service:
                 400,
             )
         if session.get("task_definition_id") == "resync-weekend-trip":
-            required_text = ("custom_preference", "trip_restriction")
+            required_text = (
+                "decision_goal",
+                "custom_preference",
+                "option_positions",
+                "trip_restriction",
+                "acceptable_tradeoffs",
+                "questions_to_defer",
+            )
             if any(not str(payload.get(field) or "").strip() for field in required_text):
                 raise Study1ServiceError(
                     "FORMATIVE_DELEGATION_CARD_REQUIRED",

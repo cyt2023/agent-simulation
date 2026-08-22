@@ -1,8 +1,8 @@
 # Study 1 Media Service (B)
 
 This service owns audio meeting infrastructure only: LiveKit rooms, microphone
-audio, per-track recording, timestamped ASR, one server-side Proxy participant,
-LLM/TTS, transcript and neutral-summary artifacts, callbacks, and media export.
+audio, per-track recording, one persistent server-side OpenAI Realtime Proxy,
+transcript and neutral-summary artifacts, callbacks, and media export.
 It does not own Session roles, experiment phases, voting, questionnaires, or
 the primary Study 1 database.
 
@@ -24,10 +24,36 @@ If the PostgreSQL volume predates B, the init script will not run again. Create
 the `study1_media` role/schema manually or recreate only the local development
 volume when its contents are disposable.
 
-Use `MEDIA_PROVIDER=mock` for deterministic integration tests. For OpenAI set
-`MEDIA_PROVIDER=openai` and `OPENAI_API_KEY`; for Azure set
+Use `MEDIA_PROVIDER=mock` only for deterministic local integration tests. A
+frozen formal release requires `MEDIA_PROVIDER=openai`, `OPENAI_API_KEY`, and
+`OPENAI_REALTIME_ENABLED=true`; it refuses to start with Mock, Azure, a missing
+key, or the legacy ASR/LLM/TTS Proxy chain. For Azure development set
 `MEDIA_PROVIDER=azure`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and the
 deployment environment variables in `.env.example`.
+
+Formal Realtime defaults:
+
+```dotenv
+MEDIA_PROVIDER=openai
+OPENAI_REALTIME_ENABLED=true
+OPENAI_REALTIME_MODEL=gpt-realtime-2.1
+OPENAI_REALTIME_VOICE=marin
+OPENAI_REALTIME_TRANSCRIPTION_MODEL=gpt-4o-transcribe
+OPENAI_ASR_LANGUAGE=zh
+FORMAL_VAD_THRESHOLD=350
+FORMAL_VAD_MIN_SPEECH_MS=250
+FORMAL_VAD_END_SILENCE_MS=600
+```
+
+The Proxy keeps one server-to-server WebSocket for the full meeting. Application
+VAD commits each utterance, barge-in cancels and truncates active output, and a
+short audio gate suppresses exact or near-duplicate answers before playback.
+The local harness in `media_service/dev_realtime_harness.py` uses the same prompt
+builder and provider for microphone preflight without PostgreSQL or LiveKit.
+
+See the root README section **从 GitHub 部署当前正式 Realtime 版本** for the
+fast-forward update, required release identity, Compose commands, and post-deploy
+smoke checks.
 
 ## Production RTC
 

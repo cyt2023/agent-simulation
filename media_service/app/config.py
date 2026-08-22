@@ -36,8 +36,10 @@ class Settings(BaseSettings):
     openai_realtime_voice: str = "marin"
     openai_realtime_transcription_model: str = "gpt-4o-transcribe"
     formal_vad_threshold: int = Field(default=350, ge=50, le=5000)
-    formal_vad_min_speech_ms: int = Field(default=450, ge=100, le=3000)
-    formal_vad_end_silence_ms: int = Field(default=1200, ge=300, le=5000)
+    # Keep formal meetings aligned with the locally accepted Realtime harness:
+    # short natural replies are retained and turn completion feels immediate.
+    formal_vad_min_speech_ms: int = Field(default=250, ge=100, le=3000)
+    formal_vad_end_silence_ms: int = Field(default=600, ge=300, le=5000)
     openai_tts_instructions: str = (
         "Speak like a calm, natural participant in a small team meeting. "
         "Use a warm conversational tone, varied but subtle intonation, short pauses, "
@@ -60,6 +62,22 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def reject_production_placeholders(self):
+        frozen_release = bool(
+            str(self.study1_release_id or "").strip()
+            or str(self.study1_release_checksum or "").strip()
+        )
+        if frozen_release and self.media_provider.strip().lower() != "openai":
+            raise ValueError(
+                "A frozen formal Study 1 release requires MEDIA_PROVIDER=openai"
+            )
+        if frozen_release and not self.openai_realtime_enabled:
+            raise ValueError(
+                "A frozen formal Study 1 release requires OPENAI_REALTIME_ENABLED=true"
+            )
+        if frozen_release and not str(self.openai_api_key or "").strip():
+            raise ValueError(
+                "A frozen formal Study 1 release requires OPENAI_API_KEY"
+            )
         if self.media_database_url.startswith("sqlite"):
             return self
         sensitive = {

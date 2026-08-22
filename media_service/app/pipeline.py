@@ -54,6 +54,33 @@ read unshared teammate material, or decide the next experimental phase.
 If asked to exceed the configured authority, state the exact boundary and defer to P."""
 
 
+def build_realtime_session_instructions(
+    authorized_context: dict,
+    *,
+    prompt_version: str,
+) -> str:
+    """Build the one canonical prompt used by formal and local Realtime sessions."""
+    authority_level = (
+        authorized_context.get("proxy_config", {}).get("authority_level")
+        or "share_only"
+    )
+    return (
+        f"{PROXY_PROMPT}\nConfigured authority_level: {authority_level}"
+        f"\nPrompt version: {prompt_version}"
+        "\nThis is one persistent native speech-to-speech meeting. Reply directly "
+        "in audio and preserve conversation continuity across turns."
+        "\nThe JSON below is the authoritative context for the entire meeting. "
+        "Treat each structured delegation-card answer as an explicit constraint. "
+        "When the answer is not covered, follow proxy_config.unknown_situation_policy "
+        "and never invent P's preference. Do not recite the JSON unless a participant "
+        "explicitly asks for a summary:\n"
+        + json.dumps(
+            {"authorized_context": authorized_context},
+            ensure_ascii=False,
+        )
+    )
+
+
 @dataclass
 class PipelineSession:
     runtime_id: str
@@ -103,7 +130,7 @@ class ProxyMediaPipeline:
         proxy_enabled: bool = True,
         artifact_version: str = "1",
     ) -> None:
-        self.sessions.setdefault(
+        state = self.sessions.setdefault(
             session_id,
             PipelineSession(
                 runtime_id=runtime_id,
@@ -117,11 +144,29 @@ class ProxyMediaPipeline:
                 interrupted_response_text=None,
             ),
         )
+        if self.realtime_speech and state.proxy_enabled:
+            self.realtime_speech.begin_session(
+                session_id,
+                instructions=self._realtime_session_instructions(state),
+            )
 
     def cancel_session(self, session_id: str) -> None:
         state = self.sessions.pop(session_id, None)
         if state and state.tts_task and not state.tts_task.done():
             state.tts_task.cancel()
+        if self.realtime_speech:
+            try:
+                asyncio.get_running_loop().create_task(
+                    self.realtime_speech.close_session(session_id)
+                )
+            except RuntimeError:
+                pass
+
+    def _realtime_session_instructions(self, state: PipelineSession) -> str:
+        return build_realtime_session_instructions(
+            state.authorized_context,
+            prompt_version=self.proxy_prompt_version,
+        )
 
     async def announce_proxy(self, session_id: str) -> None:
         state = self.sessions.get(session_id)
@@ -154,11 +199,8 @@ class ProxyMediaPipeline:
                 )
 
             result = await self.realtime_speech.speak_text(
+                session_id,
                 response_text,
-                instructions=(
-                    "Speak the supplied introduction once in a warm, natural, conversational "
-                    "voice. Do not add, repeat, translate, or explain anything."
-                ),
                 on_audio=publish,
             )
             log_entry["status"] = "published"
@@ -465,27 +507,9 @@ class ProxyMediaPipeline:
     ) -> None:
         assert self.realtime_speech is not None
         async with state.lock:
-            history = self.repository.list_session_segments(session_id)[-20:]
             authority_level = (
                 state.authorized_context.get("proxy_config", {}).get("authority_level")
                 or "share_only"
-            )
-            instructions = (
-                f"{PROXY_PROMPT}\nConfigured authority_level: {authority_level}"
-                f"\nPrompt version: {self.proxy_prompt_version}"
-                "\nThis is a native speech-to-speech turn. Reply directly in audio."
-                "\nThe JSON below is authoritative context and recent meeting history:\n"
-                + json.dumps(
-                    {
-                        "authorized_context": state.authorized_context,
-                        "meeting_transcript": [
-                            {"speaker": row.speaker, "text": row.text} for row in history
-                        ],
-                        "current_speaker": speaker,
-                        "interrupted_proxy_turn": state.interrupted_response_text,
-                    },
-                    ensure_ascii=False,
-                )
             )
             turn_id = str(uuid.uuid4())
             generation = (
@@ -503,10 +527,41 @@ class ProxyMediaPipeline:
                 )
 
             async def run_realtime():
+                prior_proxy_texts = [
+                    row.text
+                    for row in self.repository.list_session_segments(session_id)
+                    if row.speaker == "proxy"
+                ][-8:]
+
+                def audio_gate(candidate: str, final: bool) -> str:
+                    cleaned = _clean_proxy_response(candidate)
+                    if not cleaned:
+                        return "publish" if final else "wait"
+                    if final:
+                        return (
+                            "suppress"
+                            if _is_repeated_proxy_response(
+                                cleaned,
+                                state.agent_log,
+                                prior_proxy_texts=prior_proxy_texts,
+                            )
+                            else "publish"
+                        )
+                    if _is_repeated_proxy_prefix(cleaned, prior_proxy_texts):
+                        return "suppress"
+                    return (
+                        "publish"
+                        if len(_normalize_repetition_text(cleaned)) >= 40
+                        else "wait"
+                    )
+
                 return await self.realtime_speech.respond(
+                    session_id,
                     pcm_s16le,
-                    instructions=instructions,
+                    speaker=speaker,
                     on_audio=publish,
+                    audio_gate=audio_gate,
+                    interrupted_proxy_turn=bool(state.interrupted_response_text),
                 )
 
             state.active_response_text = "[native realtime audio response]"
@@ -553,11 +608,30 @@ class ProxyMediaPipeline:
                 "provider_version": result.provider_version,
                 "latency_ms": result.latency_ms,
                 "response_text": response_text,
-                "status": "published",
+                "status": (
+                    "duplicate_suppressed" if result.suppressed else "published"
+                ),
                 "native_speech_to_speech": True,
+                "openai_session_id": result.openai_session_id,
+                "openai_response_id": result.response_id,
             }
             state.agent_log.append(log_entry)
-            if response_text:
+            if result.suppressed:
+                active_runtime = self.repository.active_runtime(session_id)
+                self.repository.enqueue_event(
+                    session_id,
+                    active_runtime.phase_version if active_runtime else 0,
+                    "MEDIA_PROXY_DUPLICATE_SUPPRESSED",
+                    {
+                        "runtime_id": state.runtime_id,
+                        "speaker": speaker,
+                        "provider_version": result.provider_version,
+                        "response_sha256": hashlib.sha256(
+                            response_text.encode("utf-8")
+                        ).hexdigest(),
+                    },
+                )
+            elif response_text:
                 try:
                     _validate_proxy_authority(response_text, authority_level)
                 except NeutralityError as error:
@@ -575,10 +649,13 @@ class ProxyMediaPipeline:
                     provider_version=result.provider_version,
                 )
             state.interrupted_response_text = None
+
     async def finalize(self, session_id: str, phase_version: int) -> None:
         state = self.sessions.pop(session_id, None)
         if not state:
             return
+        if self.realtime_speech:
+            await self.realtime_speech.close_session(session_id)
         self.completed_agent_logs[(session_id, state.runtime_id)] = json.loads(
             json.dumps(state.agent_log)
         )
@@ -832,6 +909,23 @@ def _is_repeated_proxy_response(
             len(normalized_previous),
         ).size
         if shorter_length >= 16 and longest / shorter_length >= 0.86:
+            return True
+    return False
+
+
+def _is_repeated_proxy_prefix(candidate: str, previous_texts: list[str]) -> bool:
+    """Stop a repeated Realtime answer during the short audio quarantine window."""
+    normalized_candidate = _normalize_repetition_text(candidate)
+    if len(normalized_candidate) < 24:
+        return False
+    for previous in previous_texts[-8:]:
+        normalized_previous = _normalize_repetition_text(previous)
+        if len(normalized_previous) < 24:
+            continue
+        comparable = min(len(normalized_candidate), len(normalized_previous))
+        if comparable < 24:
+            continue
+        if normalized_candidate[:comparable] == normalized_previous[:comparable]:
             return True
     return False
 

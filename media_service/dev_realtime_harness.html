@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>正式实验 Proxy · 本地语音测试</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: #f3f7f8; color: #153149; }
+    main { width: min(820px, calc(100% - 32px)); margin: 36px auto; }
+    .card { background: white; border: 1px solid #d8e3e8; border-radius: 18px; padding: 24px; box-shadow: 0 12px 32px #19394d12; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    .sub { color: #637b8c; margin: 0 0 22px; }
+    label { display: block; font-weight: 650; margin: 14px 0 7px; }
+    textarea, select { box-sizing: border-box; width: 100%; border: 1px solid #bdced7; border-radius: 10px; padding: 11px; font: inherit; background: white; }
+    textarea { min-height: 100px; resize: vertical; }
+    button { margin-top: 18px; border: 0; border-radius: 11px; padding: 12px 20px; background: #14775f; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    button.stop { background: #a44747; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #status { display: inline-block; margin-left: 12px; color: #537080; }
+    #log { margin-top: 22px; border-top: 1px solid #e0e8ec; padding-top: 16px; min-height: 120px; }
+    .line { margin: 9px 0; padding: 10px 12px; border-radius: 10px; line-height: 1.5; white-space: pre-wrap; }
+    .you { background: #edf5fb; } .proxy { background: #eaf7f1; } .system { color: #718793; font-size: 14px; }
+    .badge { font-size: 12px; font-weight: 700; margin-right: 7px; }
+  </style>
+</head>
+<body>
+<main><section class="card">
+  <h1>正式实验 Proxy · 本地语音测试</h1>
+  <p class="sub">复用正式实验的持久 OpenAI Realtime 会话、提示词、VAD、打断与防重复逻辑。建议戴耳机，避免扬声器声音重新进入麦克风。</p>
+  <label for="material">P 授权给 Proxy 的材料</label>
+  <textarea id="material">P 更看重交通时间，希望总预算控制在合理范围内。讨论旅行方案时，可以陈述这些偏好，但不能替 P 作最终决定。</textarea>
+  <label for="authority">代理权限</label>
+  <select id="authority"><option value="share_only">share_only（只转述）</option><option value="suggest">suggest（可给非约束建议）</option><option value="agree_tentative">agree_tentative（可暂定同意）</option></select>
+  <div><button id="toggle">开始对话</button><span id="status">尚未连接</span></div>
+  <div id="log"></div>
+</section></main>
+<script>
+const button = document.querySelector('#toggle');
+const statusEl = document.querySelector('#status');
+const logEl = document.querySelector('#log');
+let ws, stream, audioContext, processor, inputNode;
+let playbackAt = 0;
+const playing = new Set();
+
+function addLine(kind, label, text) {
+  const row = document.createElement('div');
+  row.className = `line ${kind}`;
+  row.innerHTML = `<span class="badge"></span><span class="text"></span>`;
+  row.querySelector('.badge').textContent = label;
+  row.querySelector('.text').textContent = text;
+  logEl.appendChild(row);
+  row.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+function stopPlayback() {
+  for (const source of playing) { try { source.stop(); } catch (_) {} }
+  playing.clear();
+  if (audioContext) playbackAt = audioContext.currentTime;
+}
+function resample(input, sourceRate, targetRate) {
+  if (sourceRate === targetRate) return input;
+  const length = Math.max(1, Math.round(input.length * targetRate / sourceRate));
+  const output = new Float32Array(length);
+  const scale = sourceRate / targetRate;
+  for (let i = 0; i < length; i++) {
+    const pos = i * scale, left = Math.floor(pos), right = Math.min(left + 1, input.length - 1), mix = pos - left;
+    output[i] = input[left] * (1 - mix) + input[right] * mix;
+  }
+  return output;
+}
+function pcm16(float32) {
+  const output = new Int16Array(float32.length);
+  for (let i = 0; i < float32.length; i++) {
+    const sample = Math.max(-1, Math.min(1, float32[i]));
+    output[i] = sample < 0 ? sample * 32768 : sample * 32767;
+  }
+  return output.buffer;
+}
+function playPcm24k(buffer) {
+  const pcm = new Int16Array(buffer), samples = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+  const audio = audioContext.createBuffer(1, samples.length, 24000);
+  audio.copyToChannel(samples, 0);
+  const source = audioContext.createBufferSource();
+  source.buffer = audio; source.connect(audioContext.destination);
+  playbackAt = Math.max(playbackAt, audioContext.currentTime + 0.03);
+  source.start(playbackAt); playbackAt += audio.duration;
+  playing.add(source); source.onended = () => playing.delete(source);
+}
+async function start() {
+  button.disabled = true; statusEl.textContent = '申请麦克风权限…';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}, video: false});
+    audioContext = new AudioContext(); await audioContext.resume(); playbackAt = audioContext.currentTime;
+    const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${protocol}://${location.host}/ws`); ws.binaryType = 'arraybuffer';
+    ws.onmessage = event => {
+      if (event.data instanceof ArrayBuffer) { playPcm24k(event.data); return; }
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'ready') { statusEl.textContent = `已连接 ${msg.model} / ${msg.voice}，可以说话`; }
+      else if (msg.type === 'thinking') statusEl.textContent = 'Proxy 正在回答…';
+      else if (msg.type === 'user') addLine('you', '你', msg.text);
+      else if (msg.type === 'proxy') { addLine('proxy', 'Proxy', `${msg.text}  (${msg.latency_ms} ms)`); statusEl.textContent = '可以继续说话'; }
+      else if (msg.type === 'interrupted') { stopPlayback(); statusEl.textContent = '已打断，正在听你说…'; }
+      else if (msg.type === 'suppressed') { addLine('system', '系统', `拦截重复回答：${msg.text}`); statusEl.textContent = '可以继续说话'; }
+      else if (msg.type === 'error') { addLine('system', '错误', msg.message); statusEl.textContent = '连接失败'; }
+    };
+    ws.onopen = () => ws.send(JSON.stringify({material: document.querySelector('#material').value, authority_level: document.querySelector('#authority').value}));
+    ws.onclose = () => { if (button.classList.contains('stop')) statusEl.textContent = '连接已关闭'; stop(); };
+    inputNode = audioContext.createMediaStreamSource(stream);
+    processor = audioContext.createScriptProcessor(4096, 1, 1);
+    processor.onaudioprocess = event => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const input = new Float32Array(event.inputBuffer.getChannelData(0));
+      ws.send(pcm16(resample(input, audioContext.sampleRate, 48000)));
+    };
+    inputNode.connect(processor); processor.connect(audioContext.destination);
+    button.textContent = '停止对话'; button.classList.add('stop');
+  } catch (error) { addLine('system', '错误', error.message); statusEl.textContent = '启动失败'; await stop(); }
+  finally { button.disabled = false; }
+}
+async function stop() {
+  stopPlayback();
+  if (processor) { processor.disconnect(); processor.onaudioprocess = null; processor = null; }
+  if (inputNode) { inputNode.disconnect(); inputNode = null; }
+  if (stream) { stream.getTracks().forEach(track => track.stop()); stream = null; }
+  if (ws) { const current = ws; ws = null; current.onclose = null; if (current.readyState < 2) current.close(); }
+  if (audioContext) { const current = audioContext; audioContext = null; await current.close(); }
+  button.textContent = '开始对话'; button.classList.remove('stop');
+}
+button.addEventListener('click', () => button.classList.contains('stop') ? stop() : start());
+</script>
+</body>
+</html>

@@ -237,6 +237,52 @@ async def test_finalize_falls_back_to_whole_track_asr_without_late_proxy_reply(
 
 
 @pytest.mark.asyncio
+async def test_realtime_failure_emits_media_error_and_disables_proxy_fallback(
+    repository, tmp_path
+):
+    calls = []
+
+    class FailingRealtimePipeline(StubPipeline):
+        async def process_utterance(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            raise RuntimeError("OpenAI socket failed")
+
+    router = AudioPipelineRouter(
+        FailingRealtimePipeline(repository),
+        tmp_path,
+        vad_threshold=200,
+        vad_min_speech_ms=300,
+        vad_end_silence_ms=300,
+    )
+    await router.start_session(
+        "session-1", "runtime-1", {}, proxy_enabled=True, artifact_version="1"
+    )
+
+    def frame(amplitude, milliseconds):
+        return SimpleNamespace(
+            data=int(amplitude).to_bytes(2, "little", signed=True) * milliseconds,
+            sample_rate=1000,
+        )
+
+    await router.handle_frame("session-1", "teammate_1", frame(1000, 400))
+    await router.handle_frame("session-1", "teammate_1", frame(0, 300))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert len(calls) == 1
+    assert router.sessions["session-1"].pipeline_failed is True
+    event = repository.pending_outbox()[-1]
+    assert event.event_type == "MEDIA_ERROR"
+    assert event.payload["error_code"] == "OPENAI_REALTIME_SESSION_FAILED"
+    assert event.payload["fallback"] == "disabled"
+
+    await router.handle_frame("session-1", "teammate_1", frame(1000, 400))
+    await router.handle_frame("session-1", "teammate_1", frame(0, 300))
+    await asyncio.sleep(0)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_router_cancel_stops_session_before_proxy_disconnect(repository, tmp_path):
     pipeline = StubPipeline(repository)
     router = AudioPipelineRouter(pipeline, tmp_path, publish_audio=None)

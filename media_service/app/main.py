@@ -22,7 +22,7 @@ from .export import build_media_export
 from .health import HealthService
 from .livekit_runtime import LiveKitRoomRuntime
 from .pipeline import ProxyMediaPipeline
-from .providers.factory import create_providers
+from .providers.factory import create_provider_bundle
 from .repository import MediaRepository
 from .release_handshake import ReleaseHandshakeError, validate_release_handshake
 from .rtc_metrics import RtcMetricsService
@@ -51,7 +51,7 @@ def create_app(
     repository = MediaRepository(database)
     if runtime_coordinator is None:
         livekit_runtime = LiveKitRoomRuntime(resolved_settings)
-        providers = create_providers(resolved_settings)
+        providers = create_provider_bundle(resolved_settings, formal=True)
         pipeline = ProxyMediaPipeline(
             repository,
             providers.asr,

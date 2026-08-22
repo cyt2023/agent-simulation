@@ -25,6 +25,7 @@ class RouterSession:
     room_name: str
     room_clock: RoomClock
     accepting_input: bool = True
+    pipeline_failed: bool = False
 
 
 class AudioPipelineRouter:
@@ -37,8 +38,8 @@ class AudioPipelineRouter:
         begin_proxy_audio: Callable[[str, str], Any] | None = None,
         interrupt_proxy_audio: Callable[[str], Awaitable[Any]] | None = None,
         vad_threshold: int = 350,
-        vad_min_speech_ms: int = 450,
-        vad_end_silence_ms: int = 1200,
+        vad_min_speech_ms: int = 250,
+        vad_end_silence_ms: int = 600,
     ):
         self.pipeline = pipeline
         self.media_root = Path(media_root)
@@ -136,6 +137,10 @@ class AudioPipelineRouter:
         self._recorder(
             session_id, speaker, sample_rate=frame.sample_rate
         ).write(pcm)
+        # Continue recording after a provider failure, but fail closed for Proxy
+        # generation. This prevents a silent fallback to the legacy model chain.
+        if state.pipeline_failed:
+            return
         key = (session_id, state.runtime_id, speaker)
         detector = self.detectors.setdefault(
             key,
@@ -169,7 +174,11 @@ class AudioPipelineRouter:
                 )
             )
             self.tasks[session_id].add(task)
-            task.add_done_callback(self.tasks[session_id].discard)
+            task.add_done_callback(
+                lambda completed, current_session=session_id: self._task_completed(
+                    current_session, completed
+                )
+            )
         if detector.start_ms is None:
             self.barge_in_started.discard(key)
 
@@ -182,6 +191,33 @@ class AudioPipelineRouter:
         if not self.interrupt_proxy_audio_callback:
             return False
         return await _maybe_await(self.interrupt_proxy_audio_callback(session_id))
+
+    def _task_completed(self, session_id: str, task: asyncio.Task) -> None:
+        self.tasks.get(session_id, set()).discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            return
+        state = self.sessions.get(session_id)
+        if not state or state.pipeline_failed:
+            return
+        state.pipeline_failed = True
+        runtime = self.pipeline.repository.active_runtime(session_id)
+        self.pipeline.repository.enqueue_event(
+            session_id,
+            runtime.phase_version if runtime else 0,
+            "MEDIA_ERROR",
+            {
+                "error_code": "OPENAI_REALTIME_SESSION_FAILED",
+                "runtime_id": state.runtime_id,
+                "error_type": type(error).__name__,
+                "message": str(error),
+                "fallback": "disabled",
+            },
+        )
+        if self.interrupt_proxy_audio_callback:
+            asyncio.create_task(self.interrupt_proxy_audio(session_id))
 
     async def publish_proxy_audio(
         self, session_id: str, pcm_s16le: bytes, *, generation=None
