@@ -15,6 +15,16 @@ const TEAMMATE_BRIDGE_PHASES = new Set([
 const AUDIO_PHASES = new Set(['PRE_VOTE', 'PROXY_MEETING', 'HANDOFF', 'SYNC_MEETING'])
 const RECONNECT_WINDOW_MS = 30_000
 
+function microphoneCaptureOptions(deviceId) {
+  return {
+    deviceId,
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  }
+}
+
 export function useStableAudioSession(options = {}) {
   const createRoom = options.createRoom || (() => new Room({ adaptiveStream: true, dynacast: false }))
   const events = options.roomEvents || RoomEvent
@@ -263,7 +273,7 @@ export function useStableAudioSession(options = {}) {
       } else {
         await target.localParticipant.setMicrophoneEnabled(
           !muted.value,
-          { deviceId: requested.deviceId },
+          microphoneCaptureOptions(requested.deviceId),
         )
       }
       roomName.value = access.room_name || ''
@@ -319,7 +329,7 @@ export function useStableAudioSession(options = {}) {
     try {
       await room.localParticipant.setMicrophoneEnabled(
         !nextMuted,
-        { deviceId: currentContext.value?.deviceId || '' },
+        microphoneCaptureOptions(currentContext.value?.deviceId || ''),
       )
       muted.value = nextMuted
       if (nextMuted && currentContext.value?.role) {

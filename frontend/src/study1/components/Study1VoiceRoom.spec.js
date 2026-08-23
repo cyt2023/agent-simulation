@@ -145,7 +145,13 @@ describe('Study1VoiceRoom', () => {
     await flushPromises()
 
     expect(connect).toHaveBeenCalledWith('ws://livekit', 'short-lived-token')
-    expect(setMicrophoneEnabled).toHaveBeenCalledWith(true, { deviceId: 'mic-1' })
+    expect(setMicrophoneEnabled).toHaveBeenCalledWith(true, {
+      deviceId: 'mic-1',
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    })
   })
 
   it('clears the local speaking indicator after the microphone is muted', async () => {
@@ -164,7 +170,13 @@ describe('Study1VoiceRoom', () => {
     await wrapper.get('[data-test="toggle-mute"]').trigger('click')
     await flushPromises()
 
-    expect(setMicrophoneEnabled).toHaveBeenLastCalledWith(false, { deviceId: 'mic-1' })
+    expect(setMicrophoneEnabled).toHaveBeenLastCalledWith(false, {
+      deviceId: 'mic-1',
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    })
     expect(wrapper.get('[data-role="teammate_1"]').classes()).not.toContain('active')
     expect(wrapper.get('[data-test="microphone-status"]').text()).toContain('muted')
   })

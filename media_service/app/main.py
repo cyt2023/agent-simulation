@@ -72,6 +72,7 @@ def create_app(
             vad_threshold=resolved_settings.formal_vad_threshold,
             vad_min_speech_ms=resolved_settings.formal_vad_min_speech_ms,
             vad_end_silence_ms=resolved_settings.formal_vad_end_silence_ms,
+            barge_in_min_speech_ms=resolved_settings.formal_barge_in_min_speech_ms,
         )
         pipeline.publish_audio = audio_router.publish_proxy_audio
         pipeline.begin_proxy_playback = audio_router.begin_proxy_playback

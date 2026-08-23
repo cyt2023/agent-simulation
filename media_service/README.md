@@ -43,6 +43,7 @@ OPENAI_ASR_LANGUAGE=zh
 FORMAL_VAD_THRESHOLD=350
 FORMAL_VAD_MIN_SPEECH_MS=250
 FORMAL_VAD_END_SILENCE_MS=600
+FORMAL_BARGE_IN_MIN_SPEECH_MS=450
 ```
 
 The Proxy keeps one server-to-server WebSocket for the full meeting. Application

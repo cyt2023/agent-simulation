@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     # short natural replies are retained and turn completion feels immediate.
     formal_vad_min_speech_ms: int = Field(default=250, ge=100, le=3000)
     formal_vad_end_silence_ms: int = Field(default=600, ge=300, le=5000)
+    formal_barge_in_min_speech_ms: int = Field(default=450, ge=180, le=3000)
     openai_tts_instructions: str = (
         "Speak like a calm, natural participant in a small team meeting. "
         "Use a warm conversational tone, varied but subtle intonation, short pauses, "

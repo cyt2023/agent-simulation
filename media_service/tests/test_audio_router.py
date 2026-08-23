@@ -85,8 +85,8 @@ async def test_router_clears_proxy_audio_when_human_barge_in_starts(repository, 
         artifact_version="1",
     )
 
-    loud_300ms = b"\xff\x7f" * 14400
-    frame = SimpleNamespace(data=loud_300ms, sample_rate=48000)
+    loud_500ms = b"\xff\x7f" * 24000
+    frame = SimpleNamespace(data=loud_500ms, sample_rate=48000)
     await router.handle_frame("session-1", "teammate_1", frame)
 
     assert interrupts == [("session-1", "teammate_1")]
@@ -109,6 +109,28 @@ async def test_router_ignores_brief_noise_before_barge_in(repository, tmp_path):
 
     short_loud_frame = SimpleNamespace(data=b"\xff\x7f" * 4800, sample_rate=48000)
     await router.handle_frame("session-1", "teammate_1", short_loud_frame)
+
+    assert interrupts == []
+
+
+@pytest.mark.asyncio
+async def test_router_ignores_subthreshold_sustained_noise_before_barge_in(
+    repository, tmp_path
+):
+    interrupts = []
+
+    class InterruptiblePipeline(StubPipeline):
+        def interrupt(self, session_id, speaker):
+            interrupts.append((session_id, speaker))
+            return True
+
+    router = AudioPipelineRouter(InterruptiblePipeline(repository), tmp_path)
+    await router.start_session(
+        "session-1", "runtime-1", {}, proxy_enabled=True, artifact_version="1"
+    )
+
+    loud_300ms = SimpleNamespace(data=b"\xff\x7f" * 14400, sample_rate=48000)
+    await router.handle_frame("session-1", "teammate_1", loud_300ms)
 
     assert interrupts == []
 

@@ -40,6 +40,7 @@ class AudioPipelineRouter:
         vad_threshold: int = 350,
         vad_min_speech_ms: int = 250,
         vad_end_silence_ms: int = 600,
+        barge_in_min_speech_ms: int = 450,
     ):
         self.pipeline = pipeline
         self.media_root = Path(media_root)
@@ -49,6 +50,7 @@ class AudioPipelineRouter:
         self.vad_threshold = vad_threshold
         self.vad_min_speech_ms = vad_min_speech_ms
         self.vad_end_silence_ms = vad_end_silence_ms
+        self.barge_in_min_speech_ms = barge_in_min_speech_ms
         self._publish_accepts_generation = _accepts_keyword(
             publish_audio, "generation"
         )
@@ -154,8 +156,13 @@ class AudioPipelineRouter:
         utterances = detector.feed(pcm)
         # Do not cancel Proxy speech on a single loud frame: laptop fan noise,
         # key clicks, and echo were previously interpreted as interruptions.
-        # A short sustained human utterance still produces responsive barge-in.
-        if detector.speech_ms >= 180 and key not in self.barge_in_started:
+        # Require a deliberate sustained utterance before barge-in. This remains
+        # separate from utterance VAD so short replies can still be transcribed
+        # without clicks, bumps, breaths, or brief echo cancelling Proxy audio.
+        if (
+            detector.speech_ms >= self.barge_in_min_speech_ms
+            and key not in self.barge_in_started
+        ):
             self.barge_in_started.add(key)
             interrupt = getattr(self.pipeline, "interrupt", None)
             if interrupt:

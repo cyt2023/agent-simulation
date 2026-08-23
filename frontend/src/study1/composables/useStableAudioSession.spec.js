@@ -119,7 +119,13 @@ describe('useStableAudioSession', () => {
     expect(session.connectionState.value).toBe('connected')
     expect(roomInstances[0].localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(
       true,
-      { deviceId: 'mic-1' },
+      {
+        deviceId: 'mic-1',
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
     )
   })
 
